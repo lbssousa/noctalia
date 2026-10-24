@@ -15,6 +15,7 @@ lock_before_suspend   = true
 dnd                   = false
 grace_period_seconds  = 0
 fingerprint           = true
+security_key          = true
 allow_empty_password  = false
 blurred_desktop       = false
 transition            = ["fade", "wipe", "disc", "stripes", "zoom", "honeycomb", "vortex", "pixel", "diamond", "golden", "melt", "crt"]
@@ -34,6 +35,7 @@ monitors              = []
 | `dnd`                  | bool   | `false`     | Enable Do Not Disturb while locked and restore it on unlock. DND already on before locking stays on.                                                                                           |
 | `grace_period_seconds` | int    | `0`         | Passwordless unlock window after locking (`0` off, `1` to `60`). See [Passwordless grace period](#passwordless-grace-period).                                                                  |
 | `fingerprint`          | bool   | `true`      | Offer fingerprint (PAM) authentication next to the password field.                                                                                                                             |
+| `security_key`         | bool   | `true`      | Wait for a touch on a FIDO2 security key next to the password field and the fingerprint reader, no Enter needed. Runs the `noctalia-lock-u2f` PAM service (typically `auth sufficient pam_u2f.so` alone) whenever a hidraw device appears; without that service or an enrolled key it stays idle. |
 | `allow_empty_password` | bool   | `false`     | Let Enter submit an empty password (some security-key PAM stacks). Off avoids `pam_faillock` lockouts from wake keys.                                                                          |
 | `blurred_desktop`      | bool   | `false`     | Capture each output before locking and use it as the background.                                                                                                                               |
 | `transition`           | array  | all effects | Pool of lock/unlock effects: `fade`, `wipe`, `disc`, `stripes`, `zoom`, `honeycomb`, `vortex`, `pixel`, `diamond`, `golden`, `melt`, `crt`. `[]` disables transitions.                         |
