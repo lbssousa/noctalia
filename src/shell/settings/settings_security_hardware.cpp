@@ -3,13 +3,13 @@
 #include "i18n/i18n.h"
 #include "security/fingerprint_manager.h"
 #include "security/security_key_manager.h"
+#include "shell/settings/fingerprint_fill.h"
 #include "ui/builders.h"
 #include "ui/controls/button.h"
 #include "ui/controls/flex.h"
 #include "ui/controls/glyph.h"
 #include "ui/controls/input.h"
 #include "ui/controls/label.h"
-#include "ui/controls/ring.h"
 #include "ui/controls/select.h"
 #include "ui/controls/toggle.h"
 #include "ui/palette.h"
@@ -29,11 +29,8 @@ namespace settings {
     using Op = SecurityKeyManager::Op;
     using Area = SecurityKeyManager::Area;
 
-    // Same glyph size as the polkit panel's and the lock screen's fingerprint cue.
-    constexpr float kCueGlyphSize = 72.0F;
-    // Enrollment ring around that glyph.
-    constexpr float kEnrollRingSize = 112.0F;
-    constexpr float kEnrollRingThickness = 4.0F;
+    // Size of the fingerprint drawn during enrollment.
+    constexpr float kEnrollPrintSize = 112.0F;
 
     // Connection reuse choices for a git host, in minutes (0: authenticate every connection).
     constexpr std::array<int, 9> kPersistChoices{0, 5, 15, 30, 60, 120, 240, 480, 1440};
@@ -76,31 +73,23 @@ namespace settings {
       });
     }
 
-    // The fingerprint glyph inside a ring that fills clockwise as the reader accepts scans.
+    // The fingerprint itself as the progress: its ridges light up from the core outward as the
+    // reader accepts scans, like Omarchy's enrollment view.
     std::unique_ptr<Flex> fingerprintProgressIndicator(float progress, ColorRole role, float scale) {
-      const float size = kEnrollRingSize * scale;
+      const float size = kEnrollPrintSize * scale;
       auto indicator = ui::column({
-          .align = FlexAlign::Center,
-          .justify = FlexJustify::Center,
           .minWidth = size,
           .minHeight = size,
           .maxWidth = size,
           .maxHeight = size,
       });
-      auto ring = std::make_unique<Ring>();
-      ring->setParticipatesInLayout(false);
-      ring->setSize(size, size);
-      ring->setThickness(kEnrollRingThickness * scale);
-      ring->setFill(colorSpecFromRole(role));
-      ring->setProgress(progress);
-      indicator->addChild(std::move(ring));
-      indicator->addChild(
-          ui::glyph({
-              .glyph = "fingerprint",
-              .glyphSize = kCueGlyphSize * scale,
-              .color = colorSpecFromRole(role),
-          })
-      );
+      auto print = std::make_unique<FingerprintFill>();
+      print->setParticipatesInLayout(false);
+      print->setSize(size, size);
+      print->setLit(colorSpecFromRole(role));
+      print->setTrack(colorSpecFromRole(ColorRole::OutlineVariant));
+      print->setProgress(progress);
+      indicator->addChild(std::move(print));
       return indicator;
     }
 
@@ -508,10 +497,10 @@ namespace settings {
       // Step 1: pick a finger. One column per hand, laid out as the hands sit palms down: left
       // hand on the left. The column heading names the hand, so the buttons carry the short name.
       content->addChild(bodyLabel(i18n::tr("settings.fingerprint.choose-finger"), scale));
-      static constexpr std::array<const char*, 3> kShortKeys{
-          "settings.fingerprint.finger-short.thumb",
-          "settings.fingerprint.finger-short.index",
-          "settings.fingerprint.finger-short.middle",
+      static constexpr std::array<const char*, 5> kShortKeys{
+          "settings.fingerprint.finger-short.thumb",  "settings.fingerprint.finger-short.index",
+          "settings.fingerprint.finger-short.middle", "settings.fingerprint.finger-short.ring",
+          "settings.fingerprint.finger-short.little",
       };
       const auto& fingers = FingerprintManager::selectableFingers();
       auto hands = ui::row({.align = FlexAlign::Start, .gap = Style::spaceSm * scale, .fillWidth = true});
@@ -528,7 +517,7 @@ namespace settings {
         }
         hands->addChild(std::move(column));
       };
-      addHand(i18n::tr("settings.fingerprint.left-hand"), 3);
+      addHand(i18n::tr("settings.fingerprint.left-hand"), kShortKeys.size());
       addHand(i18n::tr("settings.fingerprint.right-hand"), 0);
       content->addChild(std::move(hands));
       auto buttons = ui::row({.align = FlexAlign::Center, .justify = FlexJustify::End, .fillWidth = true});
@@ -540,7 +529,7 @@ namespace settings {
       return;
     }
 
-    // Step 2: enrollment progress, drawn like the polkit panel's and the lock screen's fingerprint cue.
+    // Step 2: enrollment progress, drawn on the fingerprint itself.
     content->addChild(
         ui::label({
             .text = FingerprintManager::fingerLabel(manager.enrollFinger()),
@@ -561,8 +550,11 @@ namespace settings {
     }
     const bool failed = finished && !manager.enrollCompleted();
 
+    // A failed or cancelled enrollment shows the whole print in the error color.
     auto indicator = ui::column({.align = FlexAlign::Center, .gap = Style::spaceSm * scale, .fillWidth = true});
-    indicator->addChild(fingerprintProgressIndicator(progress, failed ? ColorRole::Error : ColorRole::Primary, scale));
+    indicator->addChild(
+        fingerprintProgressIndicator(failed ? 1.0F : progress, failed ? ColorRole::Error : ColorRole::Primary, scale)
+    );
     if (total > 0) {
       indicator->addChild(
           ui::label({
