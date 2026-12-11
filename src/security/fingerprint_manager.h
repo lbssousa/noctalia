@@ -73,8 +73,8 @@ public:
   [[nodiscard]] const std::string& status() const noexcept { return m_status; }
   [[nodiscard]] bool statusIsError() const noexcept { return m_statusError; }
 
-  // fprintd finger names offered for enrollment, right hand first (thumb, index, middle), like
-  // GNOME Settings.
+  // fprintd finger names offered for enrollment: all ten, right hand first, each hand from the
+  // thumb to the little finger.
   [[nodiscard]] static const std::vector<std::string>& selectableFingers();
   [[nodiscard]] static std::string fingerLabel(std::string_view finger);
 

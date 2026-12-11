@@ -576,8 +576,8 @@ void FingerprintManager::notifyChanged() {
 
 const std::vector<std::string>& FingerprintManager::selectableFingers() {
   static const std::vector<std::string> kFingers = {
-      "right-thumb", "right-index-finger", "right-middle-finger",
-      "left-thumb",  "left-index-finger",  "left-middle-finger",
+      "right-thumb", "right-index-finger", "right-middle-finger", "right-ring-finger", "right-little-finger",
+      "left-thumb",  "left-index-finger",  "left-middle-finger",  "left-ring-finger",  "left-little-finger",
   };
   return kFingers;
 }

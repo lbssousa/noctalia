@@ -1460,7 +1460,9 @@
       },
       "finger-short": {
         "index": "Indicador",
+        "little": "Mínimo",
         "middle": "Médio",
+        "ring": "Anelar",
         "thumb": "Polegar"
       },
       "label": "Leitor de Impressão Digital",
