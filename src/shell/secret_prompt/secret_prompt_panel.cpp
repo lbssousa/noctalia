@@ -8,12 +8,14 @@
 #include "render/core/renderer.h"
 #include "render/scene/input_area.h"
 #include "secret_prompt/prompt_queue.h"
+#include "secret_prompt/security_key_prompt.h"
 #include "shell/panel/panel_manager.h"
 #include "ui/builders.h"
 #include "ui/controls/glyph.h"
 #include "ui/palette.h"
 #include "ui/style.h"
 
+#include <optional>
 #include <string>
 
 namespace {
@@ -30,16 +32,53 @@ namespace {
     return std::string(text);
   }
 
+  std::optional<secret_prompt::SecurityKeyPrompt> securityKeyPrompt(const PromptRequest& request) {
+    return request.origin == PromptOrigin::Ssh ? secret_prompt::parseSecurityKeyPrompt(request.description)
+                                               : std::nullopt;
+  }
+
   std::string titleFor(const PromptRequest& request) {
     if (!request.title.empty()) {
       return request.title;
+    }
+    if (const auto prompt = securityKeyPrompt(request)) {
+      return i18n::tr(
+          prompt->kind == secret_prompt::SecurityKeyPromptKind::Touch ? "auth.secret-prompt.sk-touch-title"
+                                                                      : "auth.secret-prompt.sk-pin-title"
+      );
     }
     return i18n::tr(
         request.origin == PromptOrigin::Ssh ? "auth.secret-prompt.ssh-title" : "auth.secret-prompt.gpg-title"
     );
   }
 
+  // ssh's security key prompts in the user's language, with the lines after the first as they came;
+  // any other description as it came.
+  std::string descriptionFor(const PromptRequest& request) {
+    const auto prompt = securityKeyPrompt(request);
+    if (!prompt) {
+      return request.description;
+    }
+    const char* key = "auth.secret-prompt.sk-pin";
+    if (prompt->kind == secret_prompt::SecurityKeyPromptKind::PinTouch) {
+      key = "auth.secret-prompt.sk-pin-touch";
+    } else if (prompt->kind == secret_prompt::SecurityKeyPromptKind::Touch) {
+      key = "auth.secret-prompt.sk-touch";
+    }
+    std::string text = i18n::tr(key, "type", prompt->type, "fingerprint", prompt->fingerprint);
+    if (!prompt->rest.empty()) {
+      text += '\n';
+      text += prompt->rest;
+    }
+    return text;
+  }
+
   std::string placeholderFor(const PromptRequest& request) {
+    // A security key asks for its PIN, not a passphrase.
+    if (const auto prompt = securityKeyPrompt(request);
+        prompt && prompt->kind != secret_prompt::SecurityKeyPromptKind::Touch) {
+      return i18n::tr("auth.secret-prompt.pin-placeholder");
+    }
     if (std::string prompt = trimPrompt(request.prompt); !prompt.empty()) {
       return prompt;
     }
@@ -287,9 +326,11 @@ void SecretPromptPanel::show(const secret_prompt::QueuedPrompt& prompt) {
   const bool pin = request.kind == PromptKind::Pin;
 
   clearInputs();
-  m_icon->setGlyph(request.origin == PromptOrigin::Ssh ? "terminal-2" : "key");
+  // A key for passphrases and security keys (PIN and touch alike), a terminal for anything else ssh
+  // asks.
+  m_icon->setGlyph(request.origin == PromptOrigin::Ssh && !securityKeyPrompt(request) ? "terminal-2" : "key");
   m_titleLabel->setText(titleFor(request));
-  m_descriptionLabel->setText(request.description);
+  m_descriptionLabel->setText(descriptionFor(request));
   m_descriptionLabel->setVisible(!request.description.empty());
   m_errorLabel->setText(request.error);
   m_errorLabel->setVisible(!request.error.empty());

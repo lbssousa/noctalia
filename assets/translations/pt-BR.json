@@ -43,7 +43,13 @@
       "mismatch": "As frases-senha não coincidem",
       "ok": "OK",
       "passphrase-placeholder": "Frase-senha",
+      "pin-placeholder": "PIN",
       "repeat-placeholder": "Repita a frase-senha",
+      "sk-pin": "Digite o PIN da chave de segurança ({type} {fingerprint}).",
+      "sk-pin-title": "PIN da chave de segurança",
+      "sk-pin-touch": "Digite o PIN da chave de segurança ({type} {fingerprint}) e depois toque na chave quando ela piscar.",
+      "sk-touch": "Toque na chave de segurança quando ela piscar ({type} {fingerprint}).",
+      "sk-touch-title": "Toque na sua chave de segurança",
       "ssh-title": "Autenticação SSH",
       "unlock": "Desbloquear"
     }
