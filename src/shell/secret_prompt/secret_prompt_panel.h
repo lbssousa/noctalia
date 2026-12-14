@@ -14,6 +14,7 @@ class Input;
 class InputArea;
 class Label;
 class Renderer;
+class Toggle;
 
 namespace secret_prompt {
   class PromptQueue;
@@ -72,6 +73,9 @@ private:
   Input* m_input = nullptr;
   Input* m_repeatInput = nullptr;
   Label* m_mismatchLabel = nullptr;
+  Flex* m_saveRow = nullptr;
+  Label* m_saveLabel = nullptr;
+  Toggle* m_saveToggle = nullptr;
   Flex* m_buttonRow = nullptr;
   Button* m_cancelButton = nullptr;
   Button* m_notOkButton = nullptr;
