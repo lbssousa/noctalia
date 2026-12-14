@@ -9,8 +9,9 @@ namespace settings {
 
   // The fingerprint as five ridges that light up along their length, from the core outward, as
   // enrollment progresses: the drawing is the progress, with no ring or bar around it. The ridges
-  // are the centre lines of the Material Design fingerprint icon (Apache 2.0) on its 24-unit grid,
-  // stroked one unit wide and scaled to the largest square centred in the node's bounds.
+  // are the strokes of the Tabler "fingerprint" icon (MIT), the same glyph the polkit panel and the
+  // lock screen show, on its 24-unit grid, stroked two units wide like the icon and scaled to the
+  // largest square centred in the node's bounds.
   class FingerprintFill final : public CustomDrawNode {
   public:
     FingerprintFill();
