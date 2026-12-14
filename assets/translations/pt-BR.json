@@ -45,6 +45,7 @@
       "passphrase-placeholder": "Frase-senha",
       "pin-placeholder": "PIN",
       "repeat-placeholder": "Repita a frase-senha",
+      "save": "Salvar no gerenciador de senhas",
       "sk-pin": "Digite o PIN da chave de segurança ({type} {fingerprint}).",
       "sk-pin-title": "PIN da chave de segurança",
       "sk-pin-touch": "Digite o PIN da chave de segurança ({type} {fingerprint}) e depois toque na chave quando ela piscar.",

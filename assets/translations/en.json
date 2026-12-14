@@ -45,6 +45,7 @@
       "passphrase-placeholder": "Passphrase",
       "pin-placeholder": "PIN",
       "repeat-placeholder": "Repeat passphrase",
+      "save": "Save in password manager",
       "sk-pin": "Enter the PIN for the security key ({type} {fingerprint}).",
       "sk-pin-title": "Security Key PIN",
       "sk-pin-touch": "Enter the PIN for the security key ({type} {fingerprint}), then touch the key when it blinks.",
