@@ -1,19 +1,22 @@
-"""Runs noctalia-pinentry against a fake shell: its IPC socket and the secret prompt queue.
+"""Runs noctalia-pinentry and noctalia-askpass against a fake shell: its IPC socket and the secret
+prompt queue.
 
-Usage: secret_prompt_pinentry_test.py <noctalia-pinentry>
+Usage: secret_prompt_clients_test.py <noctalia-pinentry> <noctalia-askpass>
 """
 
 import json
 import os
 import shutil
+import signal
 import socket
 import subprocess
 import sys
 import tempfile
 import threading
+import time
 import unittest
 
-PINENTRY = os.path.abspath(sys.argv[1])
+PINENTRY, ASKPASS = (os.path.abspath(path) for path in sys.argv[1:3])
 SECRET = "sé %cret"
 ECHO = shutil.which("echo")
 
@@ -76,7 +79,7 @@ class FakeShell:
         os.rename(f"{folder}/{name}.tmp", f"{folder}/{name}")
 
 
-class Pinentry(unittest.TestCase):
+class Case(unittest.TestCase):
     def setUp(self):
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
@@ -86,12 +89,23 @@ class Pinentry(unittest.TestCase):
         self.shell = FakeShell(self.dir, replies, known)
         self.addCleanup(self.shell.socket.close)
 
-    def run_pinentry(self, script, **env):
+    def environment(self, **env):
         environment = {**os.environ, "XDG_RUNTIME_DIR": self.dir, "WAYLAND_DISPLAY": "test", **env}
-        if "NOCTALIA_PINENTRY_FALLBACK" not in env:
-            environment.pop("NOCTALIA_PINENTRY_FALLBACK", None)
+        for name in ("NOCTALIA_PINENTRY_FALLBACK", "NOCTALIA_ASKPASS_FALLBACK", "SSH_ASKPASS_PROMPT"):
+            if name not in env:
+                environment.pop(name, None)
+        return environment
+
+
+class Pinentry(Case):
+    def run_pinentry(self, script, **env):
         return subprocess.run(
-            [PINENTRY, "--display", ":0"], input=script, env=environment, capture_output=True, text=True, timeout=30
+            [PINENTRY, "--display", ":0"],
+            input=script,
+            env=self.environment(**env),
+            capture_output=True,
+            text=True,
+            timeout=30,
         )
 
     def test_getpin(self):
@@ -118,11 +132,6 @@ class Pinentry(unittest.TestCase):
         self.assertTrue(lines[2].startswith("ERR 83886179 "), lines)
         self.assertEqual(lines[3], "OK")
         self.assertEqual([r["kind"] for r in self.shell.requests], ["confirm", "pin", "message"])
-
-    def environment(self, **env):
-        environment = {**os.environ, "XDG_RUNTIME_DIR": self.dir, "WAYLAND_DISPLAY": "test", **env}
-        environment.pop("NOCTALIA_PINENTRY_FALLBACK", None)
-        return environment
 
     def test_timeout_withdraws_the_prompt(self):
         self.start_shell(None)
@@ -158,6 +167,58 @@ class Pinentry(unittest.TestCase):
         self.start_shell(known=False)
         result = self.run_pinentry("", NOCTALIA_PINENTRY_FALLBACK=ECHO)
         self.assertEqual(result.stdout, "--display :0\n")
+
+
+class Askpass(Case):
+    def askpass(self, prompt, **env):
+        return subprocess.run(
+            [ASKPASS, prompt], env=self.environment(**env), capture_output=True, text=True, timeout=30
+        )
+
+    def test_secret(self):
+        self.start_shell(f"ok\n{SECRET}")
+        result = self.askpass("Enter passphrase for key '/home/u/.ssh/id_ed25519': ")
+        self.assertEqual((result.returncode, result.stdout), (0, f"{SECRET}\n"), result.stderr)
+        request = self.shell.requests[0]
+        self.assertEqual((request["origin"], request["kind"], request["visible"]), ("ssh", "pin", False))
+        self.assertEqual(request["description"], "Enter passphrase for key '/home/u/.ssh/id_ed25519':")
+
+    def test_visible_answer_and_cancel(self):
+        self.start_shell("ok\nyes", "cancel")
+        result = self.askpass("Are you sure you want to continue connecting (yes/no/[fingerprint])? ")
+        self.assertEqual((result.returncode, result.stdout), (0, "yes\n"))
+        self.assertTrue(self.shell.requests[0]["visible"])
+        result = self.askpass("Password for 'https://u@example.com': ")
+        self.assertEqual((result.returncode, result.stdout), (1, ""))
+
+    def test_confirm(self):
+        self.start_shell("ok", "notok")
+        self.assertEqual(self.askpass("Allow use of key?", SSH_ASKPASS_PROMPT="confirm").returncode, 0)
+        self.assertEqual(self.askpass("Allow use of key?", SSH_ASKPASS_PROMPT="confirm").returncode, 1)
+        self.assertEqual(self.shell.requests[0]["kind"], "confirm")
+
+    def test_notice_until_ssh_ends_it(self):
+        self.start_shell(None)
+        with subprocess.Popen(
+            [ASKPASS, "Confirm user presence for key ED25519-SK SHA256:x"],
+            env=self.environment(SSH_ASKPASS_PROMPT="none"),
+        ) as notice:
+            deadline = time.monotonic() + 10
+            while not self.shell.requests and time.monotonic() < deadline:
+                time.sleep(0.05)
+            request = self.shell.requests[0]
+            self.assertEqual((request["kind"], request["no_buttons"]), ("message", True))
+            # ssh kills the notice once the key was touched: that is not a failure.
+            notice.send_signal(signal.SIGTERM)
+            self.assertEqual(notice.wait(timeout=10), 0)
+        self.assertEqual(self.shell.cancelled, [request["id"]])
+
+    def test_falls_back_without_the_shell(self):
+        result = self.askpass("Password: ", NOCTALIA_ASKPASS_FALLBACK=ECHO)
+        self.assertEqual(result.stdout, "Password: \n")
+        result = self.askpass("Password: ")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("not reachable", result.stderr)
 
 
 if __name__ == "__main__":
