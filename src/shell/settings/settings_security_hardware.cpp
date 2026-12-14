@@ -73,8 +73,8 @@ namespace settings {
       });
     }
 
-    // The fingerprint itself as the progress: its ridges light up from the core outward as the
-    // reader accepts scans, like Omarchy's enrollment view.
+    // The fingerprint itself as the progress: the ridges of the same glyph the polkit panel shows
+    // light up from the core outward as the reader accepts scans.
     std::unique_ptr<Flex> fingerprintProgressIndicator(float progress, ColorRole role, float scale) {
       const float size = kEnrollPrintSize * scale;
       auto indicator = ui::column({
