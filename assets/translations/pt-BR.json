@@ -36,6 +36,16 @@
       },
       "title": "Autenticação necessária",
       "use-password": "Usar senha"
+    },
+    "secret-prompt": {
+      "answer-placeholder": "Resposta",
+      "gpg-title": "Frase-senha do GnuPG",
+      "mismatch": "As frases-senha não coincidem",
+      "ok": "OK",
+      "passphrase-placeholder": "Frase-senha",
+      "repeat-placeholder": "Repita a frase-senha",
+      "ssh-title": "Autenticação SSH",
+      "unlock": "Desbloquear"
     }
   },
   "bar": {
