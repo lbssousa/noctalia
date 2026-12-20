@@ -12,7 +12,6 @@
 #include "shell/panel/panel_manager.h"
 #include "system/desktop_entry.h"
 #include "ui/builders.h"
-#include "ui/controls/glyph.h"
 #include "ui/controls/image.h"
 #include "ui/palette.h"
 #include "ui/style.h"
@@ -25,35 +24,28 @@
 
 namespace {
 
-  std::string wrapLongRuns(const std::string& text, std::size_t maxRun = 48) {
-    std::string out;
-    out.reserve(text.size() + text.size() / maxRun);
-    std::size_t run = 0;
-    for (char ch : text) {
-      const bool breakable = std::isspace(static_cast<unsigned char>(ch)) != 0 || ch == '/' || ch == ':' || ch == '-';
-      out.push_back(ch);
-      if (breakable) {
-        run = 0;
-        continue;
-      }
-      ++run;
-      if (run >= maxRun) {
-        out.push_back('\n');
-        run = 0;
-      }
-    }
-    return out;
-  }
-
+  using auth_prompt::BadgeState;
   using auth_text::AuthCue;
   using auth_text::classifyPamMessage;
-
-  constexpr float kCueGlyphSize = 72.0F;
+  using auth_text::wrapLongRuns;
 
   // Fingerprint or security-key cue, shown while PAM waits for something other
   // than a typed answer.
   AuthCue pendingCue(bool needsInput, const std::string& supplementary) {
     return needsInput ? AuthCue::None : classifyPamMessage(supplementary);
+  }
+
+  // What the badge shows: what PAM waits for.
+  std::string_view badgeGlyph(AuthCue cue, bool pinPrompt) {
+    switch (cue) {
+    case AuthCue::Fingerprint:
+      return "fingerprint";
+    case AuthCue::SecurityKey:
+      return "key";
+    case AuthCue::None:
+      break;
+    }
+    return pinPrompt ? "device-usb" : "shield-lock";
   }
 
 } // namespace
@@ -81,7 +73,6 @@ float PolkitPanel::measureContentHeight(Renderer& renderer, float contentWidth) 
 
 void PolkitPanel::create() {
   const float scale = contentScale();
-  const float iconSize = scaled(48.0F);
   auto root = ui::column({
       .out = &m_rootLayout,
       .align = FlexAlign::Stretch,
@@ -94,85 +85,8 @@ void PolkitPanel::create() {
   focusArea->setVisible(false);
   m_focusArea = static_cast<InputArea*>(root->addChild(std::move(focusArea)));
 
-  auto iconContainer = ui::node({
-      .out = &m_iconContainer,
-      .width = iconSize,
-      .height = iconSize,
-  });
-  auto iconFallback = ui::glyph({
-      .out = &m_fallbackIcon,
-      .glyph = "shield-lock",
-      .glyphSize = iconSize * 0.65F,
-      .color = colorSpecFromRole(ColorRole::OnSurfaceVariant),
-  });
-  iconContainer->addChild(std::move(iconFallback));
-  auto iconImage = ui::image({
-      .out = &m_icon,
-      .fit = ImageFit::Contain,
-      .visible = false,
-      .configure = [this](Image& image) {
-        image.setAsyncReadyCallback([this, &image] {
-          if (image.loadState() == ImageLoadState::Failed && m_fallbackIcon != nullptr) {
-            image.setVisible(false);
-            m_fallbackIcon->setVisible(true);
-          }
-          PanelManager::instance().requestLayout();
-        });
-      },
-  });
-  iconContainer->addChild(std::move(iconImage));
-
-  auto topContent = ui::row(
-      {.align = FlexAlign::Center, .gap = Style::spaceMd * scale}, std::move(iconContainer),
-      ui::column(
-          {.align = FlexAlign::Stretch, .flexGrow = 1.0F},
-          ui::label({
-              .out = &m_titleLabel,
-              .text = i18n::tr("auth.polkit.title"),
-              .fontSize = Style::fontSizeTitle * scale,
-              .fontWeight = FontWeight::Bold,
-              .color = colorSpecFromRole(ColorRole::Primary),
-          }),
-          ui::label({
-              .out = &m_messageLabel,
-              .fontSize = Style::fontSizeBody * scale,
-              .color = colorSpecFromRole(ColorRole::OnSurface),
-              .maxLines = 6,
-          })
-      )
-  );
-  root->addChild(std::move(topContent));
-
-  root->addChild(ui::column(
-      {
-          .out = &m_cueBox,
-          .align = FlexAlign::Center,
-          .gap = Style::spaceSm * scale,
-          .paddingV = Style::spaceMd * scale,
-          .visible = false,
-      },
-      ui::glyph({
-          .out = &m_cueGlyph,
-          .glyph = "fingerprint",
-          .glyphSize = scaled(kCueGlyphSize),
-          .color = colorSpecFromRole(ColorRole::Primary),
-      }),
-      ui::label({
-          .out = &m_cueTitle,
-          .fontSize = Style::fontSizeTitle * scale,
-          .fontWeight = FontWeight::Bold,
-          .color = colorSpecFromRole(ColorRole::OnSurface),
-          .maxLines = 2,
-          .textAlign = TextAlign::Center,
-      }),
-      ui::label({
-          .out = &m_cueDetail,
-          .fontSize = Style::fontSizeBody * scale,
-          .color = colorSpecFromRole(ColorRole::OnSurfaceVariant),
-          .maxLines = 3,
-          .textAlign = TextAlign::Center,
-      })
-  ));
+  root->addChild(m_header.create(scale));
+  m_header.setTitle(i18n::tr("auth.polkit.title"));
 
   auto bottomContent = ui::column(
       {.align = FlexAlign::Stretch, .gap = Style::spaceSm * scale},
@@ -277,21 +191,13 @@ void PolkitPanel::onClose() {
 
   m_rootLayout = nullptr;
   m_focusArea = nullptr;
-  m_titleLabel = nullptr;
-  m_messageLabel = nullptr;
+  m_header.reset();
   m_promptLabel = nullptr;
   m_supplementaryLabel = nullptr;
   m_input = nullptr;
   m_submitButton = nullptr;
   m_cancelButton = nullptr;
   m_usePasswordButton = nullptr;
-  m_iconContainer = nullptr;
-  m_icon = nullptr;
-  m_fallbackIcon = nullptr;
-  m_cueBox = nullptr;
-  m_cueGlyph = nullptr;
-  m_cueTitle = nullptr;
-  m_cueDetail = nullptr;
   m_lastCue = AuthCue::None;
 }
 
@@ -342,30 +248,17 @@ void PolkitPanel::doLayout(Renderer& renderer, float width, float height) {
   }
   m_rootLayout->setSize(width, height);
   m_rootLayout->layout(renderer);
-  if (m_iconContainer != nullptr) {
-    if (m_icon != nullptr && m_icon->visible()) {
-      m_icon->setSize(m_iconContainer->width(), m_iconContainer->height());
-      m_icon->setPosition(0.0F, 0.0F);
-    }
-    if (m_fallbackIcon != nullptr && m_fallbackIcon->visible()) {
-      const float ox = std::round((m_iconContainer->width() - m_fallbackIcon->width()) * 0.5F);
-      const float oy = std::round((m_iconContainer->height() - m_fallbackIcon->height()) * 0.5F);
-      m_fallbackIcon->setPosition(ox, oy);
-    }
-  }
+  m_header.layoutOverlay();
 }
 
 void PolkitPanel::doUpdate(Renderer& renderer) {
   PolkitAgent* agent = m_agentProvider != nullptr ? m_agentProvider() : nullptr;
   if (agent == nullptr
-      || m_messageLabel == nullptr
+      || !m_header.ready()
       || m_promptLabel == nullptr
       || m_supplementaryLabel == nullptr
       || m_submitButton == nullptr
       || m_input == nullptr
-      || m_icon == nullptr
-      || m_fallbackIcon == nullptr
-      || m_cueBox == nullptr
       || m_usePasswordButton == nullptr) {
     return;
   }
@@ -379,25 +272,44 @@ void PolkitPanel::doUpdate(Renderer& renderer) {
   const bool supplementaryError = agent->supplementaryIsError();
   // pam_u2f asks for the key's PIN before the touch: say so, and offer the password instead.
   const bool pinPrompt = needsInput && auth_text::isSecurityKeyPinPrompt(agent->inputPrompt());
-  std::string promptText =
-      pinPrompt ? i18n::tr("auth.polkit.security-key.pin-prompt") : wrapLongRuns(agent->inputPrompt());
-  std::string supplementaryText = wrapLongRuns(supplementaryRaw);
-  if (!supplementaryText.empty()
-      && (!needsInput || supplementaryError || supplementaryText == i18n::tr("auth.polkit.authenticating"))) {
-    promptText = supplementaryText;
-    supplementaryText.clear();
-  }
-  m_messageLabel->setText(wrapLongRuns(request.message.empty() ? request.actionId : request.message));
-  m_promptLabel->setText(promptText);
-  m_promptLabel->setColor(
-      supplementaryError ? colorSpecFromRole(ColorRole::Error) : colorSpecFromRole(ColorRole::OnSurface)
-  );
   const AuthCue cue = pendingCue(needsInput, supplementaryRaw);
-  updateCue(cue, supplementaryError, supplementaryRaw);
-  m_promptLabel->setVisible(!promptText.empty() && cue == AuthCue::None);
+
+  // The status under the action's message: what PAM waits for (a finger, a touch, the key's PIN),
+  // an error, or "Authenticating…". The field keeps PAM's own prompt ("Password:") over it.
+  std::string status;
+  std::string promptText = pinPrompt ? std::string() : wrapLongRuns(agent->inputPrompt());
+  std::string supplementaryText = wrapLongRuns(supplementaryRaw);
+  if (cue != AuthCue::None) {
+    // A failed scan keeps the PAM message ("Failed to match fingerprint"), the rest get the
+    // translated instruction.
+    const bool fingerprint = cue == AuthCue::Fingerprint;
+    status = supplementaryError
+        ? supplementaryText
+        : i18n::tr(fingerprint ? "auth.polkit.fingerprint.detail" : "auth.polkit.security-key.detail");
+    supplementaryText.clear();
+  } else if (
+      !supplementaryText.empty()
+      && (!needsInput || supplementaryError || supplementaryText == i18n::tr("auth.polkit.authenticating"))
+  ) {
+    status = supplementaryText;
+    supplementaryText.clear();
+  } else if (pinPrompt) {
+    status = i18n::tr("auth.polkit.security-key.pin-prompt");
+  }
+
+  m_header.setGlyph(badgeGlyph(cue, pinPrompt));
+  m_header.setState(
+      supplementaryError         ? BadgeState::Error
+          : cue != AuthCue::None ? BadgeState::Waiting
+                                 : BadgeState::Neutral
+  );
+  m_header.setDetails(wrapLongRuns(request.message.empty() ? request.actionId : request.message));
+  m_header.setStatus(status, supplementaryError);
+
+  m_promptLabel->setText(promptText);
+  m_promptLabel->setVisible(needsInput && !promptText.empty());
   m_supplementaryLabel->setText(supplementaryText);
   m_supplementaryLabel->setVisible(!supplementaryText.empty());
-  m_supplementaryLabel->setColor(colorSpecFromRole(ColorRole::OnSurfaceVariant));
   m_input->setVisible(needsInput);
   if (pinPrompt != m_lastPinPrompt) {
     m_input->setPlaceholder(
@@ -421,7 +333,7 @@ void PolkitPanel::doUpdate(Renderer& renderer) {
     m_iconResolved = true;
     resolveIcon(renderer, request);
   }
-  m_icon->setAppIconColorization(
+  m_header.emblem()->setAppIconColorization(
       m_config != nullptr
           ? effectiveShellAppIconColorizationTint(
                 m_config->config().shell, m_iconIsAppIcon && m_config->config().shell.polkitColorizeIcons
@@ -430,54 +342,20 @@ void PolkitPanel::doUpdate(Renderer& renderer) {
   );
 }
 
+// The requesting app's icon, when polkit names one, goes on the badge's corner.
 void PolkitPanel::resolveIcon(Renderer& renderer, const PolkitRequest& request) {
   m_iconIsAppIcon =
       !request.iconName.empty() && std::ranges::any_of(desktopEntries(), [&request](const DesktopEntry& entry) {
         return entry.icon == request.iconName;
       });
-  const float iconSize = scaled(48.0F);
-  if (m_iconContainer != nullptr) {
-    m_iconContainer->setSize(iconSize, iconSize);
-  }
-
   if (!request.iconName.empty()) {
-    const std::string& resolved = m_iconResolver.resolve(request.iconName, static_cast<int>(std::round(iconSize)));
-    if (!resolved.empty()) {
-      loadIcon(renderer, resolved, iconSize);
+    const int iconSize = static_cast<int>(std::round(scaled(auth_prompt::kEmblemSize)));
+    if (const std::string& resolved = m_iconResolver.resolve(request.iconName, iconSize); !resolved.empty()) {
+      m_header.setEmblem(renderer, resolved);
       return;
     }
   }
-
-  m_icon->clear(renderer);
-  m_icon->setVisible(false);
-  m_fallbackIcon->setVisible(true);
-}
-
-void PolkitPanel::loadIcon(Renderer& renderer, const std::string& path, float iconSize) {
-  m_icon->setSize(iconSize, iconSize);
-  m_icon->setSourceFile(renderer, path, {.targetSize = static_cast<int>(std::round(iconSize)), .mipmap = true});
-  // The shield fallback replaces the icon only once its decode has failed, not while it loads.
-  const bool failed = m_icon->loadState() == ImageLoadState::Failed;
-  m_icon->setVisible(!failed);
-  m_fallbackIcon->setVisible(failed);
-}
-
-void PolkitPanel::updateCue(AuthCue cue, bool isError, const std::string& rawMessage) {
-  m_cueBox->setVisible(cue != AuthCue::None);
-  if (cue == AuthCue::None) {
-    return;
-  }
-  const bool fingerprint = cue == AuthCue::Fingerprint;
-  m_cueGlyph->setGlyph(fingerprint ? "fingerprint" : "key");
-  m_cueGlyph->setColor(colorSpecFromRole(isError ? ColorRole::Error : ColorRole::Primary));
-  m_cueTitle->setText(i18n::tr(fingerprint ? "auth.polkit.fingerprint.title" : "auth.polkit.security-key.title"));
-  // A failed scan keeps the PAM message ("Failed to match fingerprint"), the
-  // rest get the translated instruction.
-  m_cueDetail->setText(
-      isError ? wrapLongRuns(rawMessage)
-              : i18n::tr(fingerprint ? "auth.polkit.fingerprint.detail" : "auth.polkit.security-key.detail")
-  );
-  m_cueDetail->setColor(colorSpecFromRole(isError ? ColorRole::Error : ColorRole::OnSurfaceVariant));
+  m_header.clearEmblem(renderer);
 }
 
 void PolkitPanel::submit(std::string_view response) {

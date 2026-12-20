@@ -10,9 +10,9 @@
 #include "secret_prompt/askpass_text.h"
 #include "secret_prompt/pinentry_text.h"
 #include "secret_prompt/prompt_queue.h"
+#include "shell/auth_text.h"
 #include "shell/panel/panel_manager.h"
 #include "ui/builders.h"
-#include "ui/controls/glyph.h"
 #include "ui/controls/toggle.h"
 #include "ui/palette.h"
 #include "ui/style.h"
@@ -28,30 +28,8 @@ namespace {
   using secret_prompt::PromptOrigin;
   using secret_prompt::PromptRequest;
 
-  constexpr float kIconSize = 48.0F;
-  // The polkit prompt's fingerprint and security key cue.
-  constexpr float kCueGlyphSize = 72.0F;
-
-  // Paths and fingerprints have no spaces to wrap at: break them like the polkit prompt does.
-  std::string wrapLongRuns(const std::string& text, std::size_t maxRun = 48) {
-    std::string out;
-    out.reserve(text.size() + text.size() / maxRun);
-    std::size_t run = 0;
-    for (char ch : text) {
-      const bool breakable = std::isspace(static_cast<unsigned char>(ch)) != 0 || ch == '/' || ch == ':' || ch == '-';
-      out.push_back(ch);
-      if (breakable) {
-        run = 0;
-        continue;
-      }
-      ++run;
-      if (run >= maxRun) {
-        out.push_back('\n');
-        run = 0;
-      }
-    }
-    return out;
-  }
+  using auth_prompt::BadgeState;
+  using auth_text::wrapLongRuns;
 
   std::string joinLines(const std::vector<std::string>& lines) {
     std::string out;
@@ -67,18 +45,27 @@ namespace {
   // What the prompt shows, read out of ssh's or gpg-agent's texts.
   struct PromptView {
     std::string glyph;
-    std::string heading;
+    std::string title;
     std::string details;
-    std::string error;
+    // An instruction (the touch a security key waits for) or, with `error`, what went wrong.
+    std::string status;
+    bool error = false;
     std::string placeholder;
     std::string repeatPlaceholder;
     std::string okLabel;
     std::string cancelLabel;
     // A notice: no answer, only a Dismiss button.
     bool dismissOnly = false;
-    // A security key waiting for its touch: the polkit prompt's cue instead of the header.
+    // A security key waiting for its touch.
     bool touch = false;
   };
+
+  void setError(PromptView& view, std::string error) {
+    if (!error.empty()) {
+      view.status = std::move(error);
+      view.error = true;
+    }
+  }
 
   secret_prompt::AskpassAsk askOf(const PromptRequest& request) {
     switch (request.kind) {
@@ -92,15 +79,13 @@ namespace {
     return request.visibleInput ? secret_prompt::AskpassAsk::Text : secret_prompt::AskpassAsk::Secret;
   }
 
-  // OpenSSH's prompts: a heading saying what is asked for, translated for the ones OpenSSH writes
-  // from its own fixed text, and the key, account or host under it in OpenSSH's words.
+  // OpenSSH's prompts: a translated title saying what is asked for, and the key, account or host
+  // under it in OpenSSH's words (all of a prompt it didn't write itself).
   PromptView sshView(const PromptRequest& request) {
     using secret_prompt::AskpassKind;
     const secret_prompt::AskpassText text = secret_prompt::classifyAskpass(askOf(request), request.description);
     PromptView view;
-    view.heading = !text.headingKey.empty() ? i18n::tr(text.headingKey)
-        : !text.heading.empty()             ? text.heading
-                                            : i18n::tr("auth.secret-prompt.ssh-title");
+    view.title = i18n::tr(text.headingKey.empty() ? std::string("auth.secret-prompt.ssh-title") : text.headingKey);
     view.details = wrapLongRuns(joinLines(text.details));
     view.okLabel = i18n::tr("auth.secret-prompt.ok");
     switch (text.kind) {
@@ -113,6 +98,10 @@ namespace {
       view.glyph = "device-usb";
       view.placeholder = i18n::tr("auth.secret-prompt.pin-placeholder");
       view.okLabel = i18n::tr("auth.secret-prompt.unlock");
+      // ssh-agent's PIN for a verify-required key: the touch follows.
+      if (text.touchAfter) {
+        view.status = i18n::tr("auth.polkit.security-key.pin-prompt");
+      }
       break;
     case AskpassKind::Password:
       view.glyph = "lock";
@@ -123,7 +112,7 @@ namespace {
       view.placeholder = i18n::tr("auth.secret-prompt.answer-placeholder");
       break;
     case AskpassKind::Question:
-      view.glyph = "fingerprint";
+      view.glyph = "server";
       view.placeholder = i18n::tr(
           text.fingerprint ? "auth.secret-prompt.yes-no-fingerprint-placeholder"
                            : "auth.secret-prompt.yes-no-placeholder"
@@ -142,6 +131,7 @@ namespace {
       view.glyph = "key";
       view.dismissOnly = true;
       view.touch = true;
+      view.status = i18n::tr("auth.polkit.security-key.detail");
       break;
     case AskpassKind::Notify:
       view.glyph = "info-circle";
@@ -151,32 +141,40 @@ namespace {
     // An answer OpenSSH didn't take, asked again.
     if (text.retry) {
       if (text.kind == AskpassKind::Question) {
-        view.error = i18n::tr(
-            text.fingerprint ? "auth.secret-prompt.wrong-answer-fingerprint" : "auth.secret-prompt.wrong-answer"
+        setError(
+            view,
+            i18n::tr(
+                text.fingerprint ? "auth.secret-prompt.wrong-answer-fingerprint" : "auth.secret-prompt.wrong-answer"
+            )
         );
       } else {
-        view.error = i18n::tr("auth.secret-prompt.wrong-passphrase");
+        setError(view, i18n::tr("auth.secret-prompt.wrong-passphrase"));
       }
     }
     view.repeatPlaceholder = i18n::tr("auth.secret-prompt.repeat-placeholder");
     return view;
   }
 
-  // gpg-agent's texts split into a heading and its details.
+  // A translated title for what gpg-agent asks for, and its texts, only split into lines, under it.
   PromptView gpgView(const PromptRequest& request) {
     const secret_prompt::PinentryText text =
         secret_prompt::splitPinentryText(request.title, request.description, request.error);
     const bool pin = secret_prompt::pinentryAsksForPin(request.prompt);
     PromptView view;
-    view.heading = text.heading.empty() ? i18n::tr("auth.secret-prompt.gpg-title") : text.heading;
-    view.details = wrapLongRuns(joinLines(text.details));
-    view.error = wrapLongRuns(text.error);
+    view.title = i18n::tr(std::string(secret_prompt::pinentryTitleKey(request.kind, pin, request.wantsRepeat)));
+    std::vector<std::string> details;
+    if (!text.heading.empty()) {
+      details.push_back(text.heading);
+    }
+    details.insert(details.end(), text.details.begin(), text.details.end());
+    view.details = wrapLongRuns(joinLines(details));
+    setError(view, wrapLongRuns(text.error));
     switch (request.kind) {
     case PromptKind::Pin:
       view.glyph = pin ? "device-usb" : "key";
       break;
     case PromptKind::Confirm:
-      view.glyph = "key";
+      view.glyph = "help-circle";
       break;
     case PromptKind::Message:
       view.glyph = "info-circle";
@@ -230,7 +228,6 @@ float SecretPromptPanel::measureContentHeight(Renderer& renderer, float contentW
 
 void SecretPromptPanel::create() {
   const float scale = contentScale();
-  const float iconSize = scaled(kIconSize);
   auto root = ui::column({
       .out = &m_rootLayout,
       .align = FlexAlign::Stretch,
@@ -244,85 +241,7 @@ void SecretPromptPanel::create() {
   focusArea->setVisible(false);
   m_focusArea = static_cast<InputArea*>(root->addChild(std::move(focusArea)));
 
-  // The polkit prompt's header: a 48px icon, the heading and the details under it.
-  auto iconContainer = ui::node({
-      .out = &m_iconContainer,
-      .width = iconSize,
-      .height = iconSize,
-  });
-  iconContainer->addChild(
-      ui::glyph({
-          .out = &m_icon,
-          .glyph = "key",
-          .glyphSize = iconSize * 0.65F,
-          .color = colorSpecFromRole(ColorRole::OnSurfaceVariant),
-      })
-  );
-  root->addChild(
-      ui::row(
-          {.out = &m_headerRow, .align = FlexAlign::Center, .gap = Style::spaceMd * scale}, std::move(iconContainer),
-          ui::column(
-              {.align = FlexAlign::Stretch, .flexGrow = 1.0F},
-              ui::label({
-                  .out = &m_titleLabel,
-                  .fontSize = Style::fontSizeTitle * scale,
-                  .fontWeight = FontWeight::Bold,
-                  .color = colorSpecFromRole(ColorRole::Primary),
-                  .maxLines = 3,
-              }),
-              ui::label({
-                  .out = &m_detailsLabel,
-                  .fontSize = Style::fontSizeBody * scale,
-                  .color = colorSpecFromRole(ColorRole::OnSurface),
-                  .maxLines = 6,
-              })
-          )
-      )
-  );
-
-  // A security key waiting for its touch, as the polkit prompt shows it.
-  root->addChild(
-      ui::column(
-          {
-              .out = &m_cueBox,
-              .align = FlexAlign::Center,
-              .gap = Style::spaceSm * scale,
-              .paddingV = Style::spaceMd * scale,
-              .visible = false,
-          },
-          ui::glyph({
-              .out = &m_cueGlyph,
-              .glyph = "key",
-              .glyphSize = scaled(kCueGlyphSize),
-              .color = colorSpecFromRole(ColorRole::Primary),
-          }),
-          ui::label({
-              .out = &m_cueTitle,
-              .fontSize = Style::fontSizeTitle * scale,
-              .fontWeight = FontWeight::Bold,
-              .color = colorSpecFromRole(ColorRole::OnSurface),
-              .maxLines = 2,
-              .textAlign = TextAlign::Center,
-          }),
-          ui::label({
-              .out = &m_cueDetail,
-              .fontSize = Style::fontSizeBody * scale,
-              .color = colorSpecFromRole(ColorRole::OnSurfaceVariant),
-              .maxLines = 3,
-              .textAlign = TextAlign::Center,
-          })
-      )
-  );
-
-  // gpg-agent's error or an answer OpenSSH didn't take, where polkit shows its own.
-  root->addChild(
-      ui::label({
-          .out = &m_errorLabel,
-          .fontSize = Style::fontSizeBody * scale,
-          .color = colorSpecFromRole(ColorRole::Error),
-          .maxLines = 3,
-      })
-  );
+  root->addChild(m_header.create(scale));
 
   // The field, the repeat under it, and the eye that shows both.
   root->addChild(
@@ -455,18 +374,9 @@ void SecretPromptPanel::onClose() {
 
   m_rootLayout = nullptr;
   m_focusArea = nullptr;
-  m_headerRow = nullptr;
-  m_iconContainer = nullptr;
-  m_icon = nullptr;
-  m_cueBox = nullptr;
-  m_cueGlyph = nullptr;
-  m_cueTitle = nullptr;
-  m_cueDetail = nullptr;
+  m_header.reset();
   m_saveRow = nullptr;
   m_saveToggle = nullptr;
-  m_titleLabel = nullptr;
-  m_detailsLabel = nullptr;
-  m_errorLabel = nullptr;
   m_fieldRow = nullptr;
   m_input = nullptr;
   m_repeatInput = nullptr;
@@ -530,11 +440,7 @@ void SecretPromptPanel::doLayout(Renderer& renderer, float width, float height) 
   }
   m_rootLayout->setSize(width, height);
   m_rootLayout->layout(renderer);
-  if (m_iconContainer != nullptr && m_icon != nullptr) {
-    const float ox = std::round((m_iconContainer->width() - m_icon->width()) * 0.5F);
-    const float oy = std::round((m_iconContainer->height() - m_icon->height()) * 0.5F);
-    m_icon->setPosition(ox, oy);
-  }
+  m_header.layoutOverlay();
 }
 
 void SecretPromptPanel::doUpdate(Renderer& /*renderer*/) {
@@ -549,17 +455,9 @@ void SecretPromptPanel::doUpdate(Renderer& /*renderer*/) {
 }
 
 void SecretPromptPanel::show(const secret_prompt::QueuedPrompt& prompt) {
-  if (m_headerRow == nullptr
-      || m_cueBox == nullptr
-      || m_cueGlyph == nullptr
-      || m_cueTitle == nullptr
-      || m_cueDetail == nullptr
+  if (!m_header.ready()
       || m_saveRow == nullptr
       || m_saveToggle == nullptr
-      || m_icon == nullptr
-      || m_titleLabel == nullptr
-      || m_detailsLabel == nullptr
-      || m_errorLabel == nullptr
       || m_fieldRow == nullptr
       || m_input == nullptr
       || m_repeatInput == nullptr
@@ -577,24 +475,17 @@ void SecretPromptPanel::show(const secret_prompt::QueuedPrompt& prompt) {
   const PromptView view = viewFor(request);
 
   clearInputs();
-  m_icon->setGlyph(view.glyph);
-  m_titleLabel->setText(view.heading);
-  m_detailsLabel->setText(view.details);
-  m_detailsLabel->setVisible(!view.details.empty());
-  m_headerRow->setVisible(!view.touch);
-  m_cueBox->setVisible(view.touch);
-  m_cueGlyph->setGlyph(view.glyph);
-  m_cueTitle->setText(view.heading);
-  m_cueDetail->setText(view.details);
-  m_cueDetail->setVisible(!view.details.empty());
-  m_errorLabel->setText(view.error);
-  m_errorLabel->setVisible(!view.error.empty());
+  m_header.setGlyph(view.glyph);
+  m_header.setState(view.error ? BadgeState::Error : view.touch ? BadgeState::Waiting : BadgeState::Neutral);
+  m_header.setTitle(view.title);
+  m_header.setDetails(view.details);
+  m_header.setStatus(view.status, view.error);
 
   m_fieldRow->setVisible(pin);
   m_input->setPasswordMode(!request.visibleInput);
   m_input->setPlaceholder(view.placeholder);
   // A wrong passphrase asked again: the field says so until the user types.
-  m_input->setInvalid(pin && !view.error.empty());
+  m_input->setInvalid(pin && view.error);
   m_repeatInput->setVisible(pin && request.wantsRepeat);
   m_repeatInput->setPlaceholder(view.repeatPlaceholder);
   m_revealButton->setVisible(pin && !request.visibleInput);

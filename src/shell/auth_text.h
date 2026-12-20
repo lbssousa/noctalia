@@ -2,11 +2,33 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cstddef>
 #include <string>
 #include <string_view>
 
-// Text helpers shared by the authentication surfaces (polkit panel, lock screen).
+// Text helpers shared by the authentication surfaces (polkit and secret prompts, lock screen).
 namespace auth_text {
+
+  // Paths, fingerprints and key IDs have no spaces to wrap at: break their long runs.
+  inline std::string wrapLongRuns(const std::string& text, std::size_t maxRun = 48) {
+    std::string out;
+    out.reserve(text.size() + text.size() / maxRun);
+    std::size_t run = 0;
+    for (char ch : text) {
+      const bool breakable = std::isspace(static_cast<unsigned char>(ch)) != 0 || ch == '/' || ch == ':' || ch == '-';
+      out.push_back(ch);
+      if (breakable) {
+        run = 0;
+        continue;
+      }
+      ++run;
+      if (run >= maxRun) {
+        out.push_back('\n');
+        run = 0;
+      }
+    }
+    return out;
+  }
 
   // What a PAM info/error message asks the user to do, beyond typing.
   enum class AuthCue { None, Fingerprint, SecurityKey };

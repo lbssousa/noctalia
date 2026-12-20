@@ -1,5 +1,6 @@
 #pragma once
 
+#include "shell/auth/auth_prompt_header.h"
 #include "shell/auth_text.h"
 #include "shell/panel/panel.h"
 #include "system/icon_resolver.h"
@@ -11,12 +12,9 @@
 
 class Button;
 class Flex;
-class Glyph;
-class Image;
 class Input;
 class InputArea;
 class Label;
-class Node;
 class PolkitAgent;
 struct PolkitRequest;
 class Renderer;
@@ -31,9 +29,9 @@ public:
   void onClose() override;
   void onCloseStarted() override { m_closing = true; }
 
-  float preferredWidth() const override { return scaled(480.0F); }
+  float preferredWidth() const override { return scaled(auth_prompt::kWidth); }
   // Fits its content (the prompt grows when a password is needed); this is the maximum.
-  float preferredHeight() const override { return scaled(640.0F); }
+  float preferredHeight() const override { return scaled(auth_prompt::kMaxHeight); }
   bool fitsContentHeight() const noexcept override { return true; }
   float measureContentHeight(Renderer& renderer, float contentWidth) override;
   PanelPlacement panelPlacement() const noexcept override;
@@ -53,29 +51,21 @@ private:
   void usePassword();
   bool handleInputKeyEvent(std::uint32_t sym, std::uint32_t modifiers);
   void resolveIcon(Renderer& renderer, const PolkitRequest& request);
-  void loadIcon(Renderer& renderer, const std::string& path, float iconSize);
-  void updateCue(auth_text::AuthCue cue, bool isError, const std::string& rawMessage);
 
   ConfigService* m_config = nullptr;
   Signal<>::ScopedConnection m_appIconColorizeConn;
   std::function<PolkitAgent*()> m_agentProvider;
   Flex* m_rootLayout = nullptr;
   InputArea* m_focusArea = nullptr;
-  Label* m_titleLabel = nullptr;
-  Label* m_messageLabel = nullptr;
+  // The badge, the title, the action's message and the status (an instruction or an error); the
+  // requesting app's icon is the badge's emblem.
+  AuthPromptHeader m_header;
   Label* m_promptLabel = nullptr;
   Label* m_supplementaryLabel = nullptr;
   Input* m_input = nullptr;
   Button* m_submitButton = nullptr;
   Button* m_cancelButton = nullptr;
   Button* m_usePasswordButton = nullptr;
-  Node* m_iconContainer = nullptr;
-  Image* m_icon = nullptr;
-  Glyph* m_fallbackIcon = nullptr;
-  Flex* m_cueBox = nullptr;
-  Glyph* m_cueGlyph = nullptr;
-  Label* m_cueTitle = nullptr;
-  Label* m_cueDetail = nullptr;
   IconResolver m_iconResolver;
   std::string m_lastIconName;
   bool m_iconResolved = false;
