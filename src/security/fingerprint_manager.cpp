@@ -305,17 +305,18 @@ bool FingerprintManager::ensureDeviceProxy() {
         }
         handleScanStatus(Mode::Verifying, result, done);
       });
-  // Names the finger being verified when fprintd checks a single one ("any" otherwise).
-  m_device->uponSignal("VerifyFingerSelected")
-      .onInterface(kDeviceInterface)
-      .call([this, current](const std::string& finger) {
-        if (!current()) {
-          return;
-        }
-        if (m_mode == Mode::Verifying) {
-          m_matchedFinger = finger;
-        }
-      });
+  // VerifyFingerSelected names the finger only when fprintd verifies a single one; with several
+  // prints on a reader that identifies it says "any". VerifyMatchedFinger, from an fprintd that
+  // emits it (lbssousa/fprintd, branch verify-matched-finger), comes right before verify-match and
+  // names the finger that matched. Stock fprintd never emits it, and the test then says just that
+  // a print was recognized.
+  const auto rememberFinger = [this, current](const std::string& finger) {
+    if (current() && m_mode == Mode::Verifying) {
+      m_matchedFinger = finger;
+    }
+  };
+  m_device->uponSignal("VerifyFingerSelected").onInterface(kDeviceInterface).call(rememberFinger);
+  m_device->uponSignal("VerifyMatchedFinger").onInterface(kDeviceInterface).call(rememberFinger);
   return true;
 }
 
