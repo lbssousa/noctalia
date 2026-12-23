@@ -22,9 +22,20 @@
       "authenticating": "Authenticating…",
       "authentication-failed": "Authentication failed",
       "default-message": "Authentication required",
+      "fingerprint": {
+        "detail": "Place your finger on the fingerprint reader",
+        "title": "Scan your fingerprint"
+      },
       "invalid-password": "Invalid password",
       "password-placeholder": "Password",
-      "title": "Authentication Required"
+      "security-key": {
+        "detail": "Touch the key's contact when its light blinks",
+        "pin-placeholder": "PIN",
+        "pin-prompt": "Enter your security key's PIN, then touch it",
+        "title": "Touch your security key"
+      },
+      "title": "Authentication Required",
+      "use-password": "Use password"
     },
     "secret-prompt": {
       "accept-host-keys": "Accept Updated Host Keys",
