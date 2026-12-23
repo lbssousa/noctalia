@@ -13,6 +13,8 @@
 #include <string>
 #include <vector>
 
+class SecurityKeyAuthenticator;
+
 // The security key plugged in (e.g. a YubiKey) and what it can do, for Settings > Security:
 //
 // - FIDO2/U2F for pam_u2f: registers the key where sudo and polkit read keys (pam_u2f's per-user
@@ -42,6 +44,7 @@ public:
     None,
     FidoRegister,
     FidoRemove,
+    FidoTest,
     FidoPin,
     GpgImport,
     GpgImportFile,
@@ -159,8 +162,11 @@ public:
   // Adds or takes out +pin on every registered key; later registrations follow it.
   void setPinForSignIn(bool required);
   bool canRegister() const;
+  // The lock screen's pam_u2f service ("noctalia-lock-u2f"), which the test runs through.
+  static bool testServiceAvailable();
   void requestRegister();
   void removeCredential(const std::string& handle);
+  void startTest();
 
   // -- OpenPGP card ---------------------------------------------------------------------------
   const std::optional<CardInfo>& card() const noexcept { return m_card; }
@@ -237,6 +243,7 @@ private:
       std::shared_ptr<std::vector<std::string>> handles, std::size_t index, std::function<void(bool)> then
   );
   void runRegister(const std::string& pin);
+  void runTest(const std::string& pin);
 
   void loadCard(const std::function<void()>& then = {});
   void loadKeyState(std::uint64_t generation, const std::function<void()>& then = {});
@@ -324,6 +331,7 @@ private:
   bool m_pinRequired = false;
   bool m_pinForSignIn = false;
   bool m_pinOff = false;
+  std::unique_ptr<SecurityKeyAuthenticator> m_tester;
 
   std::uint64_t m_cardGeneration = 0;
   std::optional<CardInfo> m_card;

@@ -245,7 +245,8 @@ namespace settings {
         return;
       }
       const Op op = manager.op();
-      const bool mine = (area == Area::Fido && (op == Op::FidoRegister || op == Op::FidoRemove || op == Op::FidoPin))
+      const bool mine = (area == Area::Fido
+                         && (op == Op::FidoRegister || op == Op::FidoTest || op == Op::FidoRemove || op == Op::FidoPin))
           || (area == Area::Gpg
               && (op == Op::GpgImport || op == Op::GpgImportFile || op == Op::GpgTrust || op == Op::GpgRemove))
           || (area == Area::Ssh && op >= Op::SshImport);
@@ -256,7 +257,7 @@ namespace settings {
       std::string text = i18n::tr("settings.security-keys.working");
       std::string glyph = "refresh";
       if (stage == "touch") {
-        text = i18n::tr("settings.security-keys.touch");
+        text = i18n::tr(op == Op::FidoTest ? "settings.security-keys.touch-test" : "settings.security-keys.touch");
         glyph = "key";
       } else if (stage == "fetch") {
         text = i18n::tr("settings.security-keys.gpg.fetching");
@@ -284,6 +285,8 @@ namespace settings {
       switch (op) {
       case Op::FidoRegister:
         return i18n::tr("settings.security-keys.fido.register");
+      case Op::FidoTest:
+        return i18n::tr("settings.security-keys.fido.test");
       case Op::SshImport:
         return i18n::tr("settings.security-keys.ssh.import");
       case Op::SshCreate:
@@ -299,6 +302,8 @@ namespace settings {
       switch (op) {
       case Op::FidoRegister:
         return i18n::tr("settings.security-keys.fido.register-detail");
+      case Op::FidoTest:
+        return i18n::tr("settings.security-keys.fido.test-detail");
       case Op::SshImport:
         return i18n::tr("settings.security-keys.ssh.import-detail");
       case Op::SshCreate:
@@ -448,6 +453,12 @@ namespace settings {
         ),
         "add", !busy && manager.canRegister(), ButtonVariant::Primary, scale, [&manager] { manager.requestRegister(); }
     ));
+    if (SecurityKeyManager::testServiceAvailable()) {
+      buttons->addChild(actionButton(
+          i18n::tr("settings.security-keys.fido.test"), "key", !busy && device != nullptr && !credentials.empty(),
+          ButtonVariant::Default, scale, [&manager] { manager.startTest(); }
+      ));
+    }
     buttons->addChild(iconButton("refresh", i18n::tr("settings.security-hardware.refresh"), !busy, scale, [&manager] {
       manager.refresh();
     }));

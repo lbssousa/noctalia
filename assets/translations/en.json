@@ -4154,7 +4154,9 @@
         "ssh-none": "The security key holds no SSH keys",
         "ssh-not-on-key": "This copy's key isn't on the security key plugged in (it was replaced, or made on another key): nothing was deleted",
         "start-failed": "Couldn't run {detail}",
+        "test-failed": "The key was refused: it isn't registered, or wasn't touched",
         "test-no-key": "No registered key is plugged in",
+        "test-pin-failed": "The key refused: wrong PIN, or it wasn't touched in time",
         "timeout": "The key wasn't touched in time",
         "trust-failed": "Couldn't change the key's trust",
         "workdir": "Couldn't make a private folder in {detail}",
@@ -4187,6 +4189,9 @@
           "no-pam": "sudo and polkit don't ask for a security key: an administrator has to enable pam_u2f first",
           "other-file": "sudo and polkit read keys from {path} (yours there: {count}), and keys can't be saved in that file from here: an administrator has to register them"
         },
+        "test": "Test Key",
+        "test-detail": "The key's PIN, then a touch",
+        "test-ok": "Key accepted",
         "linked": "{path} is a symbolic link. You can view the keys here. Edit the original file to change them.",
         "unreadable": "Couldn't read {path}. Keys can't be listed or changed here."
       },
@@ -4287,6 +4292,7 @@
         "verify": "PIN for every use"
       },
       "touch": "Touch the key when it blinks…",
+      "touch-test": "Touch a registered key when it blinks…",
       "working": "Working…"
     },
     "session-actions": {

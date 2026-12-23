@@ -1,5 +1,6 @@
 #include "security/security_key_manager.h"
 
+#include "auth/security_key_authenticator.h"
 #include "core/deferred_call.h"
 #include "core/log.h"
 #include "i18n/i18n.h"
@@ -167,7 +168,9 @@ namespace {
         "already-registered",
         "not-target",
         "write-failed",
+        "test-failed",
         "test-no-key",
+        "test-pin-failed",
         "import-failed",
         "import-file-failed",
         "import-file-secret",
@@ -205,6 +208,9 @@ SecurityKeyManager::~SecurityKeyManager() {
   if (m_opCancel) {
     m_opCancel->store(true);
   }
+  if (m_tester != nullptr) {
+    m_tester->stop();
+  }
   if (m_workdir.has_value()) {
     std::error_code ec;
     std::filesystem::remove_all(*m_workdir, ec);
@@ -222,6 +228,8 @@ void SecurityKeyManager::detectTools() {
       .sshKeygen = process::commandExists("ssh-keygen"),
   };
 }
+
+bool SecurityKeyManager::testServiceAvailable() { return !pamFile("noctalia-lock-u2f").empty(); }
 
 std::filesystem::path SecurityKeyManager::authfilePath() {
   // Same lookup as pam_u2f's default authfile.
@@ -267,7 +275,7 @@ bool SecurityKeyManager::run(const std::vector<std::string>& args, ResultHandler
 // -- Operations ---------------------------------------------------------------------------------
 
 bool SecurityKeyManager::beginOp(Op op, Area area) {
-  if (m_op != Op::None) {
+  if (m_op != Op::None || m_tester != nullptr) {
     return false;
   }
   m_op = op;
@@ -293,6 +301,12 @@ void SecurityKeyManager::finishOp() {
 bool SecurityKeyManager::cancelled() const { return m_opCancel == nullptr || m_opCancel->load(); }
 
 void SecurityKeyManager::cancel() {
+  if (m_tester != nullptr) {
+    m_tester->stop();
+    m_tester.reset();
+    finishOp();
+    return;
+  }
   if (m_opCancel) {
     m_opCancel->store(true);
   }
@@ -376,6 +390,9 @@ void SecurityKeyManager::startWithPin(Op op, const std::string& pin) {
   switch (op) {
   case Op::FidoRegister:
     runRegister(pin);
+    break;
+  case Op::FidoTest:
+    runTest(pin);
     break;
   case Op::SshImport:
     runSshImport(pin);
@@ -829,6 +846,46 @@ void SecurityKeyManager::setPinForSignIn(bool required) {
   }
   loadFidoState();
   finishOp();
+}
+
+void SecurityKeyManager::startTest() { runTest({}); }
+
+void SecurityKeyManager::runTest(const std::string& pin) {
+  if (!beginOp(Op::FidoTest, Area::Fido)) {
+    return;
+  }
+  const bool pinGiven = !pin.empty();
+  // Ends the test once the authenticator's callback has returned.
+  const auto finishTest = [this] {
+    DeferredCall::callLater([alive = std::weak_ptr<void>(m_alive), this] {
+      if (!alive.expired()) {
+        m_tester.reset();
+        finishOp();
+      }
+    });
+  };
+  // The lock screen's own way in: pam_u2f on the "noctalia-lock-u2f" service.
+  m_tester = std::make_unique<SecurityKeyAuthenticator>();
+  m_tester->setCueCallback([this] { setStage("touch"); });
+  // The key wants its PIN: ask for it, then run the test again with it.
+  m_tester->setPinCallback([this, finishTest] {
+    m_pinPrompt = PinPrompt{.op = Op::FidoTest};
+    finishTest();
+  });
+  m_tester->setAuthenticatedCallback([this, finishTest] {
+    succeed(Area::Fido, i18n::tr("settings.security-keys.fido.test-ok"));
+    finishTest();
+  });
+  m_tester->setGaveUpCallback([this, pinGiven, finishTest](bool cued) {
+    fail(Area::Fido, !cued ? "test-no-key" : (pinGiven ? "test-pin-failed" : "timeout"));
+    finishTest();
+  });
+  notifyChanged();
+  if (pinGiven) {
+    m_tester->startWithPin(pin);
+  } else {
+    m_tester->start(false);
+  }
 }
 
 // -- OpenPGP card -------------------------------------------------------------------------------
