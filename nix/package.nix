@@ -41,6 +41,7 @@
   jemalloc,
   makeWrapper,
   git,
+  tzdata,
   gsettings-desktop-schemas,
   autoAddDriverRunpath,
   rev ? "unknown",
@@ -128,7 +129,20 @@ lib.warnIf cudaSupport
 
   mesonBuildType = "release";
 
-  mesonFlags = [ "-Dtests=disabled" ];
+  # nix-config (lbssousa/nix-config-noctalia): the lock screen authenticates
+  # against "noctalia-lock", a password stack without pam_fprintd (the shell
+  # drives the reader itself); see modules/nixos/security/pam-policy.nix
+  # there. Unit tests run in checkPhase.
+  mesonFlags = [
+    "-Dtests=enabled"
+    "-Dpam_service=noctalia-lock"
+  ];
+
+  doCheck = stdenv.buildPlatform.canExecute stdenv.hostPlatform;
+  nativeCheckInputs = [
+    tzdata
+    git
+  ];
 
   ninjaFlags = [ "-v" ];
 
