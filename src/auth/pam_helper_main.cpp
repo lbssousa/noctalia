@@ -3,7 +3,9 @@
 // Kept as a separate, minimal executable so distributions whose PAM stack
 // needs extra privileges for unprivileged password checks (e.g. setgid for
 // pam_tcb's password-check helper) can grant them to this helper alone, never
-// to the shell. It takes no arguments and only authenticates the invoking user.
+// to the shell. It only authenticates the invoking user, against a service
+// fixed at build time: NOCTALIA_PAM_SERVICE, or with --security-key the
+// optional NOCTALIA_PAM_SECURITY_KEY_SERVICE (see pam_helper_protocol.h).
 
 #include "auth/pam_helper_protocol.h"
 
@@ -35,7 +37,18 @@ namespace {
   struct PamConversationData {
     const char* password = nullptr;
     bool passwordSent = false;
+    // kInfoFd when the shell asked for PAM_TEXT_INFO cues, else -1.
+    int infoFd = -1;
+    // The security key service: a PIN prompt with no PIN in hand is refused, never answered empty.
+    bool securityKey = false;
   };
+
+  // Best effort: the shell may have stopped listening.
+  void sendInfo(const PamConversationData& data, char byte) {
+    if (data.infoFd >= 0) {
+      [[maybe_unused]] const ssize_t written = ::write(data.infoFd, &byte, 1);
+    }
+  }
 
   struct PamHandle {
     pam_handle_t* h = nullptr;
@@ -86,14 +99,26 @@ namespace {
           freeReplies(replies, i);
           return PAM_CONV_ERR;
         }
+        // pam_u2f asks for the PIN of a registered key that is plugged in. An
+        // empty one would still reach the key and use up one of its PIN
+        // retries: refuse it, and tell the shell to ask for the PIN.
+        if (data->securityKey && (data->password == nullptr || data->password[0] == '\0')) {
+          sendInfo(*data, pam_helper::kInfoPinWanted);
+          freeReplies(replies, i);
+          return PAM_CONV_ERR;
+        }
         replies[i].resp = ::strdup(data->password != nullptr ? data->password : "");
         data->passwordSent = true;
         break;
       case PAM_PROMPT_ECHO_ON:
         replies[i].resp = ::strdup("");
         break;
-      case PAM_ERROR_MSG:
       case PAM_TEXT_INFO:
+        // e.g. pam_u2f: an enrolled key is plugged in and waits for a touch.
+        sendInfo(*data, pam_helper::kInfoCue);
+        replies[i].resp = nullptr;
+        break;
+      case PAM_ERROR_MSG:
         replies[i].resp = nullptr;
         break;
       default:
@@ -138,20 +163,20 @@ namespace {
     int pamRc = PAM_SUCCESS;
   };
 
-  [[nodiscard]] Outcome authenticate(const std::string& password) {
+  [[nodiscard]] Outcome authenticate(const std::string& password, const char* service, int infoFd, bool securityKey) {
     const std::string user = currentUsername();
     if (user.empty()) {
       return Outcome{.status = pam_helper::Status::UserUnavailable, .pamRc = PAM_USER_UNKNOWN};
     }
 
-    PamConversationData convData{.password = password.c_str()};
+    PamConversationData convData{.password = password.c_str(), .infoFd = infoFd, .securityKey = securityKey};
     const pam_conv conv = {
         .conv = &pamConversation,
         .appdata_ptr = &convData,
     };
 
     PamHandle pamh;
-    const int startRc = pam_start(NOCTALIA_PAM_SERVICE, user.c_str(), &conv, &pamh.h);
+    const int startRc = pam_start(service, user.c_str(), &conv, &pamh.h);
     if (startRc != PAM_SUCCESS || pamh.h == nullptr) {
       return Outcome{.status = pam_helper::Status::StartFailed, .pamRc = startRc};
     }
@@ -192,8 +217,22 @@ namespace {
 
 } // namespace
 
-int main(int argc, char* /*argv*/[]) {
-  if (argc != 1) {
+int main(int argc, char* argv[]) {
+  const char* service = NOCTALIA_PAM_SERVICE;
+  int infoFd = -1;
+  bool securityKey = false;
+  if (argc == 2 && std::strcmp(argv[1], pam_helper::kSecurityKeyArg) == 0) {
+#ifdef NOCTALIA_PAM_SECURITY_KEY_SERVICE
+    service = NOCTALIA_PAM_SECURITY_KEY_SERVICE;
+    securityKey = true;
+    // Only if the shell passed one: never write to an unrelated fd 3.
+    if (::fcntl(pam_helper::kInfoFd, F_GETFD) >= 0) {
+      infoFd = pam_helper::kInfoFd;
+    }
+#else
+    return pam_helper::kExitProtocolError;
+#endif
+  } else if (argc != 1) {
     return pam_helper::kExitProtocolError;
   }
 
@@ -221,7 +260,7 @@ int main(int argc, char* /*argv*/[]) {
     return pam_helper::kExitProtocolError;
   }
 
-  const Outcome outcome = authenticate(password);
+  const Outcome outcome = authenticate(password, service, infoFd, securityKey);
   secureClear(password);
 
   const auto status = static_cast<std::uint8_t>(outcome.status);

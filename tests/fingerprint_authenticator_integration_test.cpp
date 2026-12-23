@@ -267,15 +267,14 @@ namespace {
     settle(bus);
     auth.retryOnActivity();
     drainUntil(bus, [&] { return fake.accepted("VerifyStart", self) == 3; });
-    for (int starts = 4; starts <= 5; ++starts) {
-      fake.emitVerifyStatus("verify-no-match", true);
-      drainUntil(bus, [&] { return fake.accepted("VerifyStart", self) == starts; });
-    }
+    // 3 attempts in all, like pam_fprintd max-tries=3: one retry left after the reconnect.
+    fake.emitVerifyStatus("verify-no-match", true);
+    drainUntil(bus, [&] { return fake.accepted("VerifyStart", self) == 4; });
     fake.emitVerifyStatus("verify-no-match", true);
     drainUntil(bus, [&] { return exhausted; });
     auth.retryOnActivity();
     settle(bus);
-    TEST_CHECK(fake.accepted("VerifyStart", self) == 5);
+    TEST_CHECK(fake.accepted("VerifyStart", self) == 4);
   }
 
   void foreignClaimIsLeftAlone() {
