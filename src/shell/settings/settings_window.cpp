@@ -20,6 +20,7 @@
 #include "render/render_context.h"
 #include "render/text/font_weight_catalog.h"
 #include "scripting/plugin_registry.h"
+#include "security/fingerprint_manager.h"
 #include "security/security_key_manager.h"
 #include "shell/settings/settings_content_plugins.h"
 #include "shell/settings/settings_dialog_presenter.h"
@@ -175,8 +176,9 @@ SettingsWindow::SettingsWindow() = default;
 SettingsWindow::~SettingsWindow() {
   setCalendarService(nullptr);
   destroyWindow();
-  // The manager outlives this window; drop the callback that points back at it.
+  // The managers outlive this window; drop the callbacks that point back at it.
   setSecurityKeys(nullptr);
+  setFingerprints(nullptr);
 }
 
 void SettingsWindow::setCalendarService(CalendarService* service) {
@@ -450,6 +452,11 @@ void SettingsWindow::open(std::string context) {
     m_dependencies->rescan();
   }
 
+  if (m_fingerprints != nullptr) {
+    // fprintd does not announce readers plugged in or out: list them on every open.
+    m_fingerprints->refresh();
+  }
+
   if (isOpen()) {
     const auto refocus = [this] {
       if (m_platform != nullptr && m_wayland != nullptr && m_surface != nullptr) {
@@ -613,6 +620,7 @@ void SettingsWindow::dismissOpenSelectDropdown() {
 
 void SettingsWindow::destroyWindow() {
   stopSecurityKeys();
+  stopFingerprints();
   m_modalHost.closeAll();
   m_configExportDialogModal.reset();
   m_editorSheetModal.reset();

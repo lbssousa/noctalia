@@ -1868,6 +1868,7 @@ void SettingsWindow::refreshSettingsRegistry(const Config& cfg) {
     insertStorageRecovery(settings::SettingsSection::Shell, "clipboard");
   }
 
+  insertFingerprintEntry();
   insertSecurityKeyEntries(cfg);
 
   if (m_syncGreeterAppearance && env.greeterSyncAvailable) {

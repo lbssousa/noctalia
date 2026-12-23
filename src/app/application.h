@@ -144,6 +144,7 @@ class ScreenSaverPollSource;
 class ScreenSaverService;
 class SessionBus;
 class SessionBusPollSource;
+class FingerprintManager;
 class SecurityKeyManager;
 class SoundPlayer;
 class SystemBus;
@@ -326,6 +327,8 @@ private:
   std::unique_ptr<ModemManagerService> m_modemManagerService;
   Timer m_bluetoothResumeTimer;
   std::unique_ptr<PolkitAgent> m_polkitAgent;
+  // Backs the Security page's fingerprint card; declared before m_settingsWindow so it outlives it.
+  std::unique_ptr<FingerprintManager> m_fingerprintManager;
   // Backs the Security page's security key blocks; declared before m_settingsWindow so it
   // outlives it.
   std::unique_ptr<SecurityKeyManager> m_securityKeyManager;

@@ -29,6 +29,7 @@
 #include "render/text/system_font.h"
 #include "scripting/plugin_ipc.h"
 #include "scripting/plugin_runtime_context.h"
+#include "security/fingerprint_manager.h"
 #include "security/security_key_manager.h"
 #include "shell/clipboard/clipboard_panel.h"
 #include "shell/clipboard/clipboard_paste.h"
@@ -163,6 +164,10 @@ void Application::initUiRenderSurfacesAndSettings() {
   m_settingsWindow.setSyncGreeterAppearance([this] { performGreeterSync(); });
   m_securityKeyManager = std::make_unique<SecurityKeyManager>();
   m_settingsWindow.setSecurityKeys(m_securityKeyManager.get());
+  if (m_systemBus != nullptr) {
+    m_fingerprintManager = std::make_unique<FingerprintManager>(*m_systemBus);
+    m_settingsWindow.setFingerprints(m_fingerprintManager.get());
+  }
   m_settingsWindow.setSaveWallpaperPaletteAsCustom([this] {
     std::string paletteName;
     std::string error;
