@@ -25,27 +25,29 @@
 
 namespace {
 
-  std::string wrapLongRuns(const std::string& text, std::size_t maxRun = 48) {
-    std::string out;
-    out.reserve(text.size() + text.size() / maxRun);
-    std::size_t run = 0;
-    for (char ch : text) {
-      const bool breakable = std::isspace(static_cast<unsigned char>(ch)) != 0 || ch == '/' || ch == ':' || ch == '-';
-      out.push_back(ch);
-      if (breakable) {
-        run = 0;
-        continue;
-      }
-      ++run;
-      if (run >= maxRun) {
-        out.push_back('\n');
-        run = 0;
-      }
-    }
-    return out;
+  using auth_prompt::BadgeState;
+  using auth_text::AuthCue;
+  using auth_text::classifyPamMessage;
+  using auth_text::wrapLongRuns;
+
+  // Fingerprint or security-key cue, shown while PAM waits for something other
+  // than a typed answer.
+  AuthCue pendingCue(bool needsInput, const std::string& supplementary) {
+    return needsInput ? AuthCue::None : classifyPamMessage(supplementary);
   }
 
-  using auth_prompt::BadgeState;
+  // What the badge shows: what PAM waits for.
+  std::string_view badgeGlyph(AuthCue cue, bool pinPrompt) {
+    switch (cue) {
+    case AuthCue::Fingerprint:
+      return "fingerprint";
+    case AuthCue::SecurityKey:
+      return "key";
+    case AuthCue::None:
+      break;
+    }
+    return pinPrompt ? "lock-password" : "shield-lock";
+  }
 
 } // namespace
 
@@ -143,6 +145,14 @@ void PolkitPanel::create() {
                   },
           }),
           ui::button({
+              .out = &m_usePasswordButton,
+              .text = i18n::tr("auth.polkit.use-password"),
+              .glyph = "password",
+              .variant = ButtonVariant::Secondary,
+              .visible = false,
+              .onClick = [this]() { usePassword(); },
+          }),
+          ui::button({
               .out = &m_submitButton,
               .text = i18n::tr("auth.polkit.authenticate"),
               .variant = ButtonVariant::Primary,
@@ -157,6 +167,8 @@ void PolkitPanel::create() {
 void PolkitPanel::onOpen(std::string_view /*context*/) {
   m_closing = false;
   m_lastResponseRequired = false;
+  m_lastPinPrompt = false;
+  m_lastCue = AuthCue::None;
   m_iconResolved = false;
   m_hasTrackedRequest = false;
   m_trackedRequestCookie.clear();
@@ -184,6 +196,7 @@ void PolkitPanel::onClose() {
   m_trackedRequestCookie.clear();
   m_closing = false;
   m_lastResponseRequired = false;
+  m_lastPinPrompt = false;
   clearReleasedRoot();
 
   m_rootLayout = nullptr;
@@ -194,6 +207,8 @@ void PolkitPanel::onClose() {
   m_input = nullptr;
   m_submitButton = nullptr;
   m_cancelButton = nullptr;
+  m_usePasswordButton = nullptr;
+  m_lastCue = AuthCue::None;
 }
 
 void PolkitPanel::cancelAuth() {
@@ -207,10 +222,30 @@ void PolkitPanel::cancelAuth() {
   }
 }
 
+void PolkitPanel::usePassword() {
+  PolkitAgent* agent = m_agentProvider != nullptr ? m_agentProvider() : nullptr;
+  if (agent != nullptr && agent->hasPendingRequest()) {
+    // A PIN typed so far must not end up in the password field.
+    if (m_input != nullptr) {
+      m_input->setValue("");
+      m_input->setPasswordRevealed(false);
+    }
+    agent->usePassword();
+  }
+}
+
 bool PolkitPanel::handleGlobalKey(
     std::uint32_t sym, std::uint32_t modifiers, bool pressed, bool /*preedit*/, bool /*repeat*/
 ) {
-  if (!pressed || !KeybindMatcher::matches(KeybindAction::Cancel, sym, modifiers)) {
+  if (!pressed) {
+    return false;
+  }
+  // Enter (or Space) is the "use password" button while the cue is up.
+  if (m_lastCue != AuthCue::None && KeybindMatcher::matches(KeybindAction::Validate, sym, modifiers)) {
+    usePassword();
+    return true;
+  }
+  if (!KeybindMatcher::matches(KeybindAction::Cancel, sym, modifiers)) {
     return false;
   }
   cancelAuth();
@@ -245,7 +280,8 @@ void PolkitPanel::doUpdate(Renderer& renderer) {
       || m_promptLabel == nullptr
       || m_supplementaryLabel == nullptr
       || m_submitButton == nullptr
-      || m_input == nullptr) {
+      || m_input == nullptr
+      || m_usePasswordButton == nullptr) {
     return;
   }
   const PolkitRequest request = agent->pendingRequest();
@@ -260,24 +296,53 @@ void PolkitPanel::doUpdate(Renderer& renderer) {
   const bool needsInput = agent->isResponseRequired();
   const std::string supplementaryRaw = agent->supplementaryMessage();
   const bool supplementaryError = agent->supplementaryIsError();
-  // The status under the action's message: an error, "Authenticating…", or what PAM says while it
-  // asks for nothing. The field keeps PAM's own prompt ("Password:") over it.
+  // pam_u2f asks for the key's PIN before the touch: say so, and offer the password instead.
+  const bool pinPrompt = needsInput && auth_text::isSecurityKeyPinPrompt(agent->inputPrompt());
+  const AuthCue cue = pendingCue(needsInput, supplementaryRaw);
+
+  // The status under the action's message: what PAM waits for (a finger, a touch, the key's PIN),
+  // an error, or "Authenticating…". The field keeps PAM's own prompt ("Password:") over it.
   std::string status;
-  const std::string promptText = wrapLongRuns(agent->inputPrompt());
+  std::string promptText = pinPrompt ? std::string() : wrapLongRuns(agent->inputPrompt());
   std::string supplementaryText = wrapLongRuns(supplementaryRaw);
-  if (!supplementaryText.empty()
-      && (!needsInput || supplementaryError || supplementaryText == i18n::tr("auth.polkit.authenticating"))) {
+  if (cue != AuthCue::None) {
+    // A failed scan keeps the PAM message ("Failed to match fingerprint"), the rest get the
+    // translated instruction.
+    const bool fingerprint = cue == AuthCue::Fingerprint;
+    status = supplementaryError
+        ? supplementaryText
+        : i18n::tr(fingerprint ? "auth.polkit.fingerprint.detail" : "auth.polkit.security-key.detail");
+    supplementaryText.clear();
+  } else if (
+      !supplementaryText.empty()
+      && (!needsInput || supplementaryError || supplementaryText == i18n::tr("auth.polkit.authenticating"))
+  ) {
     status = supplementaryText;
     supplementaryText.clear();
+  } else if (pinPrompt) {
+    status = i18n::tr("auth.polkit.security-key.pin-prompt");
   }
-  m_header.setState(supplementaryError ? BadgeState::Error : BadgeState::Neutral);
+
+  m_header.setGlyph(badgeGlyph(cue, pinPrompt));
+  m_header.setState(
+      supplementaryError         ? BadgeState::Error
+          : cue != AuthCue::None ? BadgeState::Waiting
+                                 : BadgeState::Neutral
+  );
   m_header.setDetails(wrapLongRuns(request.message.empty() ? request.actionId : request.message));
   m_header.setStatus(status, supplementaryError);
+
   m_promptLabel->setText(promptText);
   m_promptLabel->setVisible(needsInput && !promptText.empty());
   m_supplementaryLabel->setText(supplementaryText);
   m_supplementaryLabel->setVisible(!supplementaryText.empty());
   m_input->setVisible(needsInput);
+  if (pinPrompt != m_lastPinPrompt) {
+    m_input->setPlaceholder(
+        i18n::tr(pinPrompt ? "auth.polkit.security-key.pin-placeholder" : "auth.polkit.password-placeholder")
+    );
+    m_lastPinPrompt = pinPrompt;
+  }
   if (needsInput) {
     m_input->setPasswordMode(!agent->responseVisible());
   } else {
@@ -285,6 +350,7 @@ void PolkitPanel::doUpdate(Renderer& renderer) {
   }
   m_submitButton->setVisible(needsInput);
   m_submitButton->setEnabled(needsInput && !m_input->value().empty());
+  m_usePasswordButton->setVisible(cue != AuthCue::None || pinPrompt);
   if (needsInput && !m_lastResponseRequired) {
     // Only the current prompt may opt into showing its response.
     m_input->setPasswordRevealed(false);
@@ -293,6 +359,7 @@ void PolkitPanel::doUpdate(Renderer& renderer) {
     }
   }
   m_lastResponseRequired = needsInput;
+  m_lastCue = cue;
 
   if (request.iconName != m_lastIconName || !m_iconResolved) {
     m_lastIconName = request.iconName;
@@ -333,13 +400,6 @@ void PolkitPanel::submit(std::string_view response) {
       || !polkit_panel::acceptsInput(
           m_closing, m_hasTrackedRequest, m_trackedRequestCookie, agent->pendingRequest().cookie
       )) {
-    return;
-  }
-  // The agent may have replaced the request before the next panel update.
-  if (!m_hasTrackedRequest
-      || !agent->isResponseRequired()
-      || !agent->hasPendingRequest()
-      || agent->pendingRequest().cookie != m_trackedRequestCookie) {
     return;
   }
   const std::string password = response.empty() ? m_input->value() : std::string(response);

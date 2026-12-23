@@ -1,6 +1,7 @@
 #pragma once
 
 #include "shell/auth/auth_prompt_header.h"
+#include "shell/auth_text.h"
 #include "shell/panel/panel.h"
 #include "system/icon_resolver.h"
 #include "ui/signal.h"
@@ -47,6 +48,7 @@ private:
   void doUpdate(Renderer& renderer) override;
   void submit(std::string_view response = {});
   void cancelAuth();
+  void usePassword();
   bool handleInputKeyEvent(std::uint32_t sym, std::uint32_t modifiers);
   void resolveIcon(Renderer& renderer, const PolkitRequest& request);
 
@@ -55,17 +57,22 @@ private:
   std::function<PolkitAgent*()> m_agentProvider;
   Flex* m_rootLayout = nullptr;
   InputArea* m_focusArea = nullptr;
+  // The badge, the title, the action's message and the status (an instruction or an error); the
+  // requesting app's icon is the badge's emblem.
   AuthPromptHeader m_header;
   Label* m_promptLabel = nullptr;
   Label* m_supplementaryLabel = nullptr;
   Input* m_input = nullptr;
   Button* m_submitButton = nullptr;
   Button* m_cancelButton = nullptr;
+  Button* m_usePasswordButton = nullptr;
   IconResolver m_iconResolver;
   std::string m_lastIconName;
   bool m_iconResolved = false;
   bool m_iconIsAppIcon = false;
   bool m_lastResponseRequired = false;
+  bool m_lastPinPrompt = false;
+  auth_text::AuthCue m_lastCue = auth_text::AuthCue::None;
   std::string m_trackedRequestCookie;
   bool m_hasTrackedRequest = false;
   // Closing: a newer request must not be adopted, or onClose() would cancel it.
