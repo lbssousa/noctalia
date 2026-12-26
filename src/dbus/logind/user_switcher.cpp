@@ -201,6 +201,22 @@ void UserSwitcher::resolveOwnSessionFromEnv() {
   resolveOwnSession(std::move(lookups));
 }
 
+void UserSwitcher::ownSessionLookupEnded() {
+  m_resolvingOwnSession = false;
+  // Only once something was learnt: refresh() itself retries a lookup that found nothing. The new
+  // refresh carries the waiters held back meanwhile.
+  if (!m_seat.empty()) {
+    refresh();
+    return;
+  }
+  // Still no seat: the answer is what the last refresh found, without logind's login screens.
+  if (m_refreshGeneration == m_appliedGeneration) {
+    for (auto& waiter : std::exchange(m_refreshWaiters, {})) {
+      waiter();
+    }
+  }
+}
+
 void UserSwitcher::handleLogindOwnerChanged() {
   // logind was not there when we started: connect now, and find our session.
   if (m_manager == nullptr) {
@@ -252,7 +268,7 @@ void UserSwitcher::setChangedCallback(ChangedCallback callback) { m_onChanged = 
 
 void UserSwitcher::resolveOwnSession(std::vector<std::optional<std::string>> lookups) {
   if (m_manager == nullptr || lookups.empty()) {
-    m_resolvingOwnSession = false;
+    ownSessionLookupEnded();
     return;
   }
   const std::optional<std::string> lookup = lookups.front();
@@ -268,7 +284,7 @@ void UserSwitcher::resolveOwnSession(std::vector<std::optional<std::string>> loo
     }
     auto* session = callProxy(kLogindBusName, path);
     if (session == nullptr) {
-      m_resolvingOwnSession = false;
+      ownSessionLookupEnded();
       return;
     }
     session->callMethodAsync("GetAll")
@@ -277,7 +293,6 @@ void UserSwitcher::resolveOwnSession(std::vector<std::optional<std::string>> loo
         .withArguments(std::string(kLogindSessionInterface))
         .uponReplyInvoke(
             [this, session](std::optional<sdbus::Error> error, const std::map<std::string, sdbus::Variant>& props) {
-              m_resolvingOwnSession = false;
               if (error.has_value()) {
                 kLog.debug("could not read the session's seat: {}", error->what());
               } else {
@@ -285,10 +300,7 @@ void UserSwitcher::resolveOwnSession(std::vector<std::optional<std::string>> loo
                 m_seat = std::get<0>(variantOr<sdbus::Struct<std::string, sdbus::ObjectPath>>(props, "Seat", {}));
               }
               retire(session);
-              // Only once something was learnt: refresh() itself retries a lookup that found nothing.
-              if (!m_seat.empty()) {
-                refresh();
-              }
+              ownSessionLookupEnded();
             }
         );
   };
@@ -413,6 +425,10 @@ void UserSwitcher::detectGreeterBackend(const std::shared_ptr<RefreshState>& sta
             if (auto seatPath = user_switch::normalizeDisplayManagerSeatPath(paths.front().c_str());
                 seatPath.has_value()) {
               checkDisplayManagerSeat(state, *seatPath);
+            } else {
+              // Its one seat named with a path that is not one: a failure, as for a reply of the wrong type.
+              kLog.debug("display manager listed a malformed seat path");
+              state->displayManagerBlocked = Outcome::Failed;
             }
           }
           retire(manager);
@@ -533,8 +549,14 @@ void UserSwitcher::finishRefreshStep(const std::shared_ptr<RefreshState>& state)
   m_displayManagerBlocked = state->displayManagerBlocked;
   m_loginScreen = std::move(loginScreen);
   const bool changed = available() != before;
-  // Taken out before anything is called back: nothing here is touched after the callbacks.
-  auto waiters = std::exchange(m_refreshWaiters, {});
+  m_appliedGeneration = state->generation;
+  // Our seat is still being looked up: logind's login screens on it are not known yet, so waiters
+  // hear back once that lookup ends (ownSessionLookupEnded).
+  std::vector<DoneCallback> waiters;
+  if (!m_resolvingOwnSession) {
+    // Taken out before anything is called back: nothing here is touched after the callbacks.
+    waiters = std::exchange(m_refreshWaiters, {});
+  }
   if (changed && m_onChanged) {
     m_onChanged();
   }

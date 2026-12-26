@@ -130,6 +130,8 @@ private:
   void resolveOwnSessionFromEnv();
   void connectLogind();
   void handleLogindOwnerChanged();
+  // The lookup of our session and seat is over, found or not.
+  void ownSessionLookupEnded();
   void detectGreeterBackend(const std::shared_ptr<RefreshState>& state);
   // NameHasOwner, asked of the bus daemon without blocking; `then` runs with the answer.
   void
@@ -178,6 +180,8 @@ private:
   // Coalesces bursts of SessionNew/SessionRemoved into one refresh.
   Timer m_refreshTimer;
   std::uint64_t m_refreshGeneration = 0;
+  // The refresh whose answer is the current one.
+  std::uint64_t m_appliedGeneration = 0;
   std::vector<DoneCallback> m_refreshWaiters;
   std::vector<CallProxy> m_callProxies;
   std::vector<sdbus::Slot> m_ownerMatches;
