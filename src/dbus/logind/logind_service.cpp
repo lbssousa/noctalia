@@ -47,10 +47,17 @@ namespace {
   constexpr auto kResolveTimeout = std::chrono::seconds(1);
   constexpr auto kSessionLookupInterval = std::chrono::seconds(30);
 
-  // Our session: XDG_SESSION_ID, then logind's "auto" (the caller's session, which also finds the
-  // graphical session for a shell started by a systemd user unit, outside the session's scope), then
-  // by PID.
-  std::optional<sdbus::ObjectPath> resolveSessionPath(sdbus::IConnection& connection) {
+  struct ResolvedSession {
+    sdbus::ObjectPath path;
+    // Found only through "auto": possibly another session of the same user, so looked at again
+    // when a session appears or logind restarts.
+    bool provisional = false;
+  };
+
+  // Our session: XDG_SESSION_ID, then by PID, then logind's "auto" (the caller's session, which
+  // also finds the graphical session for a shell started by a systemd user unit, outside the
+  // session's scope).
+  std::optional<ResolvedSession> resolveSessionPath(sdbus::IConnection& connection) {
     std::unique_ptr<sdbus::IProxy> managerProxy;
     try {
       managerProxy = sdbus::createProxy(connection, kLogindBusName, kLogindObjectPath);
@@ -74,7 +81,7 @@ namespace {
     };
     if (const char* sessionId = std::getenv("XDG_SESSION_ID"); sessionId != nullptr && sessionId[0] != '\0') {
       if (auto path = getSession(sessionId); path.has_value()) {
-        return path;
+        return ResolvedSession{.path = std::move(*path)};
       }
     }
     // Our own process's session next: with two sessions of the same user, "auto" may name the other
@@ -86,12 +93,12 @@ namespace {
           .withTimeout(kResolveTimeout)
           .withArguments(static_cast<std::uint32_t>(::getpid()))
           .storeResultsTo(sessionPath);
-      return sessionPath;
+      return ResolvedSession{.path = std::move(sessionPath)};
     } catch (const sdbus::Error& e) {
       kLog.debug("failed to resolve logind session by PID: {}", e.what());
     }
     if (auto path = getSession("auto"); path.has_value()) {
-      return path;
+      return ResolvedSession{.path = std::move(*path), .provisional = true};
     }
     kLog.warn("failed to resolve logind session");
     return std::nullopt;
@@ -117,7 +124,14 @@ LogindService::LogindService(SystemBus& bus) : m_bus(bus) {
         if (!m_bus.isNameOwner(kLogindBusName, m_managerProxy->getCurrentlyProcessedMessage().getSender())) {
           return;
         }
-        if (!m_sessionLockIntegrationEnabled || m_sessionProxy != nullptr) {
+        if (!m_sessionLockIntegrationEnabled) {
+          return;
+        }
+        if (m_sessionProxy != nullptr) {
+          // A session found only through "auto" may be another one of ours: ours may be this one.
+          if (m_sessionProvisional) {
+            revisitProvisionalSession();
+          }
           return;
         }
         // Asks for Active itself once found.
@@ -170,7 +184,33 @@ void LogindService::handleLogindRestart(bool present) {
     ensureSessionLockMonitor();
     return;
   }
+  if (m_sessionProvisional) {
+    revisitProvisionalSession();
+    return;
+  }
   refreshActive();
+}
+
+void LogindService::revisitProvisionalSession() {
+  m_lastSessionLookup = std::chrono::steady_clock::now();
+  const auto resolved = resolveSessionPath(m_bus.connection());
+  if (!resolved.has_value() || m_sessionProxy == nullptr) {
+    refreshActive();
+    return;
+  }
+  if (resolved->path == m_sessionProxy->getObjectPath()) {
+    m_sessionProvisional = resolved->provisional;
+    refreshActive();
+    return;
+  }
+  kLog.info(
+      "logind session is {}, not {}", std::string(resolved->path.c_str()),
+      std::string(m_sessionProxy->getObjectPath().c_str())
+  );
+  // Answers about the old session, still on their way, must not count for the new one.
+  ++m_activityQuery;
+  m_sessionProxy.reset();
+  bindSession(resolved->path, resolved->provisional);
 }
 
 LogindService::~LogindService() {
@@ -184,8 +224,8 @@ void LogindService::ensureSessionLockMonitor() {
   }
   m_lastSessionLookup = std::chrono::steady_clock::now();
 
-  const auto sessionPath = resolveSessionPath(m_bus.connection());
-  if (!sessionPath.has_value()) {
+  const auto resolved = resolveSessionPath(m_bus.connection());
+  if (!resolved.has_value()) {
     kLog.warn("logind session lock monitor disabled: session path unavailable");
     // logind is there but cannot say which session is ours: whether it has the seat is unknown.
     if (m_activeCallback) {
@@ -193,8 +233,12 @@ void LogindService::ensureSessionLockMonitor() {
     }
     return;
   }
+  bindSession(resolved->path, resolved->provisional);
+}
 
-  m_sessionProxy = sdbus::createProxy(m_bus.connection(), kLogindBusName, *sessionPath);
+void LogindService::bindSession(const sdbus::ObjectPath& sessionPath, bool provisional) {
+  m_sessionProvisional = provisional;
+  m_sessionProxy = sdbus::createProxy(m_bus.connection(), kLogindBusName, sessionPath);
   m_sessionProxy->uponSignal("Lock").onInterface(kLogindSessionInterface).call([this] {
     if (!m_bus.isNameOwner(kLogindBusName, m_sessionProxy->getCurrentlyProcessedMessage().getSender())) {
       kLog.warn("ignoring Lock signal not sent by logind");
@@ -241,7 +285,7 @@ void LogindService::ensureSessionLockMonitor() {
         refreshActive();
       });
   refreshActive();
-  kLog.info("logind session lock monitor active ({})", std::string(sessionPath->c_str()));
+  kLog.info("logind session lock monitor active ({})", std::string(sessionPath.c_str()));
 }
 
 void LogindService::setSessionLockIntegrationEnabled(bool enabled) {

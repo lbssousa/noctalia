@@ -443,6 +443,81 @@ namespace {
     auth.stop();
   }
 
+  // fprintd can grant the reader before we have read its answer to Claim. A stop() in that window
+  // must still give it back, or the reader stays ours until the connection closes (AlreadyInUse
+  // for the next lock and for any greeter).
+  void claimAnsweredAfterStopIsReleased() {
+    FakeFprintd fake;
+    SystemBus bus;
+    FingerprintAuthenticator auth(bus);
+    const std::string self = bus.connection().getUniqueName();
+
+    auth.start();
+    // The fake answers on its own thread: wait without reading our replies.
+    for (int i = 0; i < 2000 && fake.owner() != self; ++i) {
+      std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    TEST_CHECK(fake.owner() == self);
+    auth.stop();
+    drainUntil(bus, [&] { return fake.owner().empty(); });
+    settle(bus);
+    TEST_CHECK(fake.calls("Release", self) == 1);
+    TEST_CHECK(fake.calls("VerifyStart", self) == 0);
+
+    armAndWaitForVerify(auth, bus, fake, self);
+    TEST_CHECK(fake.calls("Claim", self) == 2);
+    TEST_CHECK(fake.accepted("Claim", self) == 2);
+    auth.stop();
+    TEST_CHECK(fake.owner().empty());
+  }
+
+  // A start() right behind such a stop() waits for the old Claim's answer instead of being refused.
+  void startRightAfterStopWaitsForTheOldClaim() {
+    FakeFprintd fake;
+    SystemBus bus;
+    FingerprintAuthenticator auth(bus);
+    const std::string self = bus.connection().getUniqueName();
+
+    auth.start();
+    for (int i = 0; i < 2000 && fake.owner() != self; ++i) {
+      std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    auth.stop();
+    auth.start();
+    drainUntil(bus, [&] { return fake.accepted("VerifyStart", self) == 1; });
+    TEST_CHECK(fake.owner() == self);
+    TEST_CHECK(fake.accepted("Claim", self) == 2);
+    TEST_CHECK(fake.accepted("Release", self) == 1);
+    auth.stop();
+    TEST_CHECK(fake.owner().empty());
+  }
+
+  // Coming back from a greeter, the reader may still be the greeter's for a moment: the Claim is
+  // asked again, and the reader is ours once it is free.
+  void busyReaderIsClaimedOnceFreed() {
+    FakeFprintd fake;
+    auto foreign = sdbus::createSessionBusConnection();
+    auto foreignDevice = sdbus::createProxy(*foreign, kFprintBusName, kDevicePath);
+    foreignDevice->callMethod("Claim").onInterface(kDeviceInterface).withArguments(std::string{});
+
+    SystemBus bus;
+    FingerprintAuthenticator auth(bus);
+    const std::string self = bus.connection().getUniqueName();
+    std::vector<FingerprintState> states;
+    auth.setStateCallback([&states](FingerprintState state) { states.push_back(state); });
+
+    auth.start();
+    drainUntil(bus, [&] { return fake.calls("Claim", self) == 1; });
+    drainUntil(bus, [&] { return !states.empty(); });
+    TEST_CHECK(states.back() == FingerprintState::Unavailable);
+    foreignDevice->callMethod("Release").onInterface(kDeviceInterface);
+    drainUntil(bus, [&] { return fake.accepted("VerifyStart", self) == 1; });
+    TEST_CHECK(fake.owner() == self);
+    TEST_CHECK(states.back() == FingerprintState::Ready);
+    auth.stop();
+    TEST_CHECK(fake.owner().empty());
+  }
+
 } // namespace
 
 namespace {
@@ -550,6 +625,26 @@ namespace {
     drainUntil(bus, [&] { return answers.back() == std::optional<bool>(true); });
   }
 
+  // A session found only through "auto" is provisional: once ours registers (SessionNew), the monitor
+  // follows it, and answers come from it.
+  void autoSessionGivesWayToOurOwn() {
+    ::unsetenv("XDG_SESSION_ID");
+    FakeLogindSessions logind(false);
+    SystemBus bus;
+    LogindService service(bus);
+    std::vector<std::optional<bool>> answers;
+    service.setActiveCallback([&answers](std::optional<bool> value) { answers.push_back(value); });
+    service.setSessionLockIntegrationEnabled(true);
+    drainUntil(bus, [&] { return !answers.empty(); });
+    TEST_CHECK(answers.back() == std::optional<bool>(false));
+    logind.appear();
+    drainUntil(bus, [&] { return answers.back() == std::optional<bool>(true); });
+    answers.clear();
+    service.refreshActive();
+    drainUntil(bus, [&] { return !answers.empty(); });
+    TEST_CHECK(answers.back() == std::optional<bool>(true));
+  }
+
 } // namespace
 
 int main() {
@@ -566,5 +661,9 @@ int main() {
   sessionLookupPrefersOwnProcess(true);
   sessionLookupPrefersOwnProcess(false);
   sessionRegisteredLaterIsFound();
+  claimAnsweredAfterStopIsReleased();
+  startRightAfterStopWaitsForTheOldClaim();
+  busyReaderIsClaimedOnceFreed();
+  autoSessionGivesWayToOurOwn();
   return 0;
 }

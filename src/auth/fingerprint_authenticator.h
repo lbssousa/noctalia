@@ -58,12 +58,22 @@ private:
   // is over for good, without waiting for stop(). Deferred: it must not destroy the proxy from
   // inside one of its own handlers.
   void releaseLater();
+  // The Claim of a proxy stop() dropped mid-flight has been answered: give back what it won, then
+  // let a start() that waited for it go on.
+  void settleOrphanClaim(bool claimed);
 
   SystemBus& m_bus;
   std::unique_ptr<sdbus::IProxy> m_loginManager;
   std::unique_ptr<sdbus::IProxy> m_device;
+  // A device whose Claim was still in flight when stop() ran: kept until fprintd answers, since it
+  // may already have handed us the reader, and only Release on it gives the reader back.
+  std::unique_ptr<sdbus::IProxy> m_orphanDevice;
+  bool m_armAfterOrphan = false;
+  Timer m_orphanTimer;
 
   bool m_disconnected = false;
+  // A reader was found during this lock: one missing later was unplugged, and may come back.
+  bool m_sawDevice = false;
   std::chrono::steady_clock::time_point m_nextActivityRetry;
 
   AuthenticatedCallback m_onAuthenticated;
@@ -83,6 +93,7 @@ private:
   bool m_claimed = false; // our Claim succeeded: only then is there anything to Release
   std::chrono::steady_clock::time_point m_resumedAt;
   int m_resumeRetries = 0;
+  int m_busyRetries = 0; // Claims refused because another client still holds the reader, this run
   // Bumped by start() and stop(): replies and deferred work from an earlier run are dropped.
   std::uint64_t m_generation = 0;
   Timer m_releaseTimer;
