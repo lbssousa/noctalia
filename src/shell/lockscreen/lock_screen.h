@@ -6,6 +6,7 @@
 #include "core/timer_manager.h"
 #include "dbus/logind/user_switcher.h"
 #include "shell/lockscreen/lockscreen_auth_policy.h"
+#include "shell/lockscreen/lockscreen_session_actions.h"
 #include "shell/render/lockscreen_transition_types.h"
 #include "shell/session/switch_user_request.h"
 
@@ -221,7 +222,7 @@ private:
   void updateUserSwitchOnSurfaces();
   void concealPasswordOnSurfaces();
   void applyUserSwitchToSurface(LockSurface& surface) const;
-  [[nodiscard]] bool switchUserAvailable() const;
+  [[nodiscard]] lockscreen::SwitchUserSupport switchUserSupport() const;
   static void clearSensitiveString(std::string& value);
   /// Passwordless grace window: any keypress or pointer movement beyond 5px unlocks
   /// without a password while the window is live (matches hyprlock).

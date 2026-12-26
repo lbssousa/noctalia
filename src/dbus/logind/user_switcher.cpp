@@ -222,7 +222,7 @@ void UserSwitcher::handleLogindOwnerChanged() {
   if (m_manager == nullptr) {
     connectLogind();
   }
-  if (m_manager != nullptr && m_seat.empty() && !m_resolvingOwnSession) {
+  if (m_manager != nullptr && (m_seat.empty() || m_ownSessionProvisional) && !m_resolvingOwnSession) {
     resolveOwnSessionFromEnv();
   }
 }
@@ -233,6 +233,12 @@ void UserSwitcher::connectLogind() {
     const auto onSessionsChanged = [this](const std::string& /*id*/, const sdbus::ObjectPath& /*path*/) {
       if (!m_bus.isNameOwner(kLogindBusName, m_manager->getCurrentlyProcessedMessage().getSender())) {
         kLog.warn("ignoring session signal not sent by logind");
+        return;
+      }
+      // Ours may be the one that just appeared: a seat taken from "auto" is looked up again, and the
+      // refresh that follows the lookup goes by its answer.
+      if (m_ownSessionProvisional && !m_resolvingOwnSession) {
+        resolveOwnSessionFromEnv();
         return;
       }
       scheduleRefresh();
@@ -273,7 +279,8 @@ void UserSwitcher::resolveOwnSession(std::vector<std::optional<std::string>> loo
   }
   const std::optional<std::string> lookup = lookups.front();
   lookups.erase(lookups.begin());
-  const auto onPath = [this, lookup, lookups](
+  const bool provisional = lookup == std::optional<std::string>{"auto"};
+  const auto onPath = [this, lookup, lookups, provisional](
                           std::optional<sdbus::Error> e, // NOLINT(performance-unnecessary-value-param)
                           const sdbus::ObjectPath& path
                       ) {
@@ -291,18 +298,30 @@ void UserSwitcher::resolveOwnSession(std::vector<std::optional<std::string>> loo
         .onInterface(kPropertiesInterface)
         .withTimeout(kCallTimeout)
         .withArguments(std::string(kLogindSessionInterface))
-        .uponReplyInvoke(
-            [this, session](std::optional<sdbus::Error> error, const std::map<std::string, sdbus::Variant>& props) {
-              if (error.has_value()) {
-                kLog.debug("could not read the session's seat: {}", error->what());
-              } else {
-                m_ownSessionId = variantOr<std::string>(props, "Id", {});
-                m_seat = std::get<0>(variantOr<sdbus::Struct<std::string, sdbus::ObjectPath>>(props, "Seat", {}));
+        .uponReplyInvoke([this, session, provisional](
+                             std::optional<sdbus::Error> error, const std::map<std::string, sdbus::Variant>& props
+                         ) {
+          if (error.has_value()) {
+            kLog.debug("could not read the session's seat: {}", error->what());
+          } else {
+            std::string seat = std::get<0>(variantOr<sdbus::Struct<std::string, sdbus::ObjectPath>>(props, "Seat", {}));
+            if (!m_seat.empty() && seat != m_seat) {
+              // Another seat: the login screen found on the old one is not ours (and switching
+              // checks the seat again before activating anything).
+              kLog.info("own session is on {} now, not {}", seat, m_seat);
+              const bool before = available();
+              m_loginScreen.reset();
+              if (available() != before && m_onChanged) {
+                m_onChanged();
               }
-              retire(session);
-              ownSessionLookupEnded();
             }
-        );
+            m_ownSessionId = variantOr<std::string>(props, "Id", {});
+            m_seat = std::move(seat);
+            m_ownSessionProvisional = provisional;
+          }
+          retire(session);
+          ownSessionLookupEnded();
+        });
   };
   if (lookup.has_value()) {
     m_manager->callMethodAsync("GetSession")

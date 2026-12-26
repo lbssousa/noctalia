@@ -75,7 +75,9 @@ std::vector<SessionPanelActionConfig> SessionPanel::effectiveActions() const {
         && !m_config->isLockScreenEnabled()) {
       continue;
     }
-    if (lockscreen::isUnavailableSwitchUser(row, m_actionRunner != nullptr && m_actionRunner->canSwitchUser())) {
+    if (lockscreen::isUnavailableSwitchUser(
+            row, m_actionRunner != nullptr ? m_actionRunner->switchUserSupport() : lockscreen::SwitchUserSupport::None
+        )) {
       continue;
     }
     out.push_back(row);

@@ -619,7 +619,7 @@ bool LockScreen::tryActionShortcut(std::uint32_t sym, std::uint32_t modifiers) {
     return false;
   }
   const auto actions = lockscreen::resolveSessionActions(
-      m_configService->config().shell.session.actions, defaultSessionPanelActions(), switchUserAvailable()
+      m_configService->config().shell.session.actions, defaultSessionPanelActions(), switchUserSupport()
   );
   const auto match = std::ranges::find_if(actions, [sym, modifiers](const SessionPanelActionConfig& row) {
     return row.lockscreenShortcut.has_value() && keyChordMatches(*row.lockscreenShortcut, sym, modifiers);
@@ -1772,7 +1772,13 @@ void LockScreen::forgetFingerprintState() { m_fingerprintState = FingerprintStat
 
 void LockScreen::setUserSwitcher(UserSwitcher* userSwitcher) { m_userSwitcher = userSwitcher; }
 
-bool LockScreen::switchUserAvailable() const { return m_userSwitcher != nullptr && m_userSwitcher->available(); }
+lockscreen::SwitchUserSupport LockScreen::switchUserSupport() const {
+  if (m_userSwitcher == nullptr) {
+    return lockscreen::SwitchUserSupport::None;
+  }
+  return m_userSwitcher->available() ? lockscreen::SwitchUserSupport::Available
+                                     : lockscreen::SwitchUserSupport::CommandOnly;
+}
 
 SwitchUserRequest LockScreen::requestUserSwitch(std::optional<std::string> command) {
   return takeUserSwitch(std::move(command), false);
@@ -2046,12 +2052,17 @@ bool LockScreen::userSwitchPending() const {
 }
 
 void LockScreen::cancelPendingUserSwitch() {
-  m_switchUserWhenLocked = false;
+  const bool wasQueued = std::exchange(m_switchUserWhenLocked, false);
   m_pendingUserSwitchCommand.reset();
   if (!userSwitchPending()) {
-    // Only queued, nobody asked yet: it ends here, and so does its lookup allowance. The reader was
-    // not handed over, and a command that may still fail keeps its report.
+    // Only queued, nobody asked yet: it ends here, and so does its lookup allowance. Nothing was
+    // handed over, and a command that may still fail keeps its report. The reader was held back for
+    // the queued switch, though (startFingerprint() at handleLocked): it may listen now. Where it
+    // already does, startFingerprint() leaves it alone.
     m_userSwitchLookupDeadline.reset();
+    if (wasQueued && m_locked && !m_unlocking) {
+      startFingerprint();
+    }
     return;
   }
   // Answers still due belong to a request that no longer exists.
@@ -2205,7 +2216,7 @@ void LockScreen::onUserSwitchAvailabilityChanged() {
 }
 
 void LockScreen::applyUserSwitchToSurface(LockSurface& surface) const {
-  surface.setSwitchUserAvailable(switchUserAvailable());
+  surface.setSwitchUserSupport(switchUserSupport());
 }
 
 void LockScreen::concealPasswordOnSurfaces() {

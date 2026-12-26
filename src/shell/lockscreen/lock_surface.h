@@ -10,6 +10,7 @@
 #include "render/scene/input_dispatcher.h"
 #include "render/scene/node.h"
 #include "shell/lockscreen/lockscreen_login_box.h"
+#include "shell/lockscreen/lockscreen_session_actions.h"
 #include "shell/render/blur_cache.h"
 #include "shell/render/lockscreen_transition_types.h"
 #include "ui/palette.h"
@@ -64,7 +65,7 @@ public:
   void concealPassword();
 
   // switch_user has a login screen to go to, so its button shows.
-  void setSwitchUserAvailable(bool available);
+  void setSwitchUserSupport(lockscreen::SwitchUserSupport support);
   void setKeyboardIndicators(bool capsLock, bool hasMultipleLayouts, bool layoutSwitchable, std::string layoutLabel);
   void setTextureCache(SharedTextureCache* cache) noexcept { m_textureCache = cache; }
   void setWallpaperPath(std::string wallpaperPath);
@@ -249,7 +250,7 @@ private:
   FingerprintState m_fingerprintState = FingerprintState::Unavailable;
   // A rejected scan stays red for a moment, though the reader re-arms almost at once.
   bool m_fingerprintNoMatchHold = false;
-  bool m_switchUserAvailable = false;
+  lockscreen::SwitchUserSupport m_switchUserSupport = lockscreen::SwitchUserSupport::None;
   AnimationManager::Id m_fingerprintAnimation = 0;
   bool m_capsLock = false;
   bool m_hasMultipleLayouts = false;
