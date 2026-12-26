@@ -1744,11 +1744,11 @@ void LockSurface::setFingerprintState(FingerprintState state) {
   requestUpdate();
 }
 
-void LockSurface::setSwitchUserAvailable(bool available) {
-  if (m_switchUserAvailable == available) {
+void LockSurface::setSwitchUserSupport(lockscreen::SwitchUserSupport support) {
+  if (m_switchUserSupport == support) {
     return;
   }
-  m_switchUserAvailable = available;
+  m_switchUserSupport = support;
   requestLayout();
 }
 
@@ -1893,7 +1893,7 @@ void LockSurface::updateCopy() {
 std::vector<SessionPanelActionConfig> LockSurface::resolveSessionActions() const {
   const std::vector<SessionPanelActionConfig> src =
       m_config != nullptr ? m_config->config().shell.session.actions : defaultSessionPanelActions();
-  return lockscreen::resolveSessionActions(src, defaultSessionPanelActions(), m_switchUserAvailable);
+  return lockscreen::resolveSessionActions(src, defaultSessionPanelActions(), m_switchUserSupport);
 }
 
 void LockSurface::ensureLayoutChipInPasswordRow() {

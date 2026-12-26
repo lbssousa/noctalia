@@ -1,6 +1,7 @@
 #pragma once
 
 #include "config/config_types.h"
+#include "shell/lockscreen/lockscreen_session_actions.h"
 #include "shell/session/switch_user_request.h"
 
 #include <functional>
@@ -29,6 +30,8 @@ public:
   void setUserSwitcher(UserSwitcher* userSwitcher);
   // A greeter or another open session to switch to; switch_user is hidden without one.
   [[nodiscard]] bool canSwitchUser() const;
+  // What the session menus offer: as switchUser() would refuse or take the request.
+  [[nodiscard]] lockscreen::SwitchUserSupport switchUserSupport() const;
   void invoke(const SessionPanelActionConfig& cfg) const;
   bool lock() const;
   bool requestSuspendDetached() const;

@@ -1,3 +1,4 @@
+#include "auth/fingerprint_authenticator.h"
 #include "core/deferred_call.h"
 #include "core/timer_manager.h"
 #include "dbus/logind/user_switcher.h"
@@ -85,7 +86,7 @@ namespace {
     explicit FakeLogind(
         std::vector<Session> sessions, const std::string& pidSession = {}, const std::string& autoSession = {}
     )
-        : m_sessions(std::move(sessions)),
+        : m_sessions(std::move(sessions)), m_pidSession(pidSession),
           m_connection(sdbus::createSessionBusConnection(sdbus::ServiceName{"org.freedesktop.login1"})),
           m_manager(sdbus::createObject(*m_connection, sdbus::ObjectPath{"/org/freedesktop/login1"})) {
       m_manager
@@ -98,11 +99,12 @@ namespace {
                 }
                 return pathOf(resolved);
               }),
-              sdbus::registerMethod("GetSessionByPID").implementedAs([pidSession](std::uint32_t /*pid*/) {
-                if (pidSession.empty()) {
+              sdbus::registerMethod("GetSessionByPID").implementedAs([this](std::uint32_t /*pid*/) {
+                std::scoped_lock lock(m_mutex);
+                if (m_pidSession.empty()) {
                   throw sdbus::Error(sdbus::Error::Name{"org.freedesktop.login1.NoSessionForPID"}, "no session");
                 }
-                return pathOf(pidSession);
+                return pathOf(m_pidSession);
               }),
               sdbus::registerMethod("ListSessions").implementedAs([this] {
                 std::scoped_lock lock(m_mutex);
@@ -161,6 +163,15 @@ namespace {
       find(id)->sessionClass = std::move(sessionClass);
     }
 
+    // Our PID's session becomes known (registered late, say), and logind announces a new session.
+    void ownSessionAppears(const std::string& id) {
+      {
+        std::scoped_lock lock(m_mutex);
+        m_pidSession = id;
+      }
+      m_manager->emitSignal("SessionNew").onInterface(kLogindManagerInterface).withArguments(id, pathOf(id));
+    }
+
     std::vector<std::string> activated() const {
       std::scoped_lock lock(m_mutex);
       return m_activated;
@@ -183,6 +194,7 @@ namespace {
 
     mutable std::mutex m_mutex;
     std::vector<Session> m_sessions;
+    std::string m_pidSession;
     std::vector<std::string> m_activated;
     std::unique_ptr<sdbus::IConnection> m_connection;
     std::unique_ptr<sdbus::IObject> m_manager;
@@ -610,6 +622,47 @@ namespace {
     ::setenv("XDG_SESSION_ID", "2", 1);
   }
 
+  // Our PID has no session yet and "auto" names our other session, on seat1: that seat holds only
+  // until ours shows up (SessionNew), and then the login screen of seat0 is the one activated.
+  void provisionalSeatGivesWayToOurOwn() {
+    ::unsetenv("XDG_SEAT_PATH");
+    ::unsetenv("XDG_SESSION_ID");
+    FakeLogind logind(
+        {own(),
+         {.id = "5", .seat = "seat1", .sessionClass = "user"},
+         {.id = "c9", .seat = "seat1", .sessionClass = "greeter"},
+         {.id = "c1", .seat = "seat0", .sessionClass = "greeter"}},
+        "", "5"
+    );
+    SystemBus bus;
+    auto switcher = settledSwitcher(bus);
+    logind.ownSessionAppears("2");
+    settle(bus);
+    bool refreshed = false;
+    switcher->refresh([&refreshed] { refreshed = true; });
+    TEST_CHECK(drainUntil(bus, [&] { return refreshed; }));
+    TEST_CHECK(requestSwitch(bus, *switcher) == MaybeResult(Result::Accepted));
+    TEST_CHECK(logind.activated() == std::vector<std::string>({"c1"}));
+    ::setenv("XDG_SESSION_ID", "2", 1);
+  }
+
+  // Only "auto" ever answers: its seat is kept, and switching goes there.
+  void onlyAutoKnowsOurSession() {
+    ::unsetenv("XDG_SEAT_PATH");
+    ::unsetenv("XDG_SESSION_ID");
+    FakeLogind logind(
+        {own(),
+         {.id = "c9", .seat = "seat1", .sessionClass = "greeter"},
+         {.id = "c1", .seat = "seat0", .sessionClass = "greeter"}},
+        "", "2"
+    );
+    SystemBus bus;
+    auto switcher = settledSwitcher(bus);
+    TEST_CHECK(requestSwitch(bus, *switcher) == MaybeResult(Result::Accepted));
+    TEST_CHECK(logind.activated() == std::vector<std::string>({"c1"}));
+    ::setenv("XDG_SESSION_ID", "2", 1);
+  }
+
   // A login screen already open on this seat; never one elsewhere, and never a user session.
   void openLoginScreen() {
     ::unsetenv("XDG_SEAT_PATH");
@@ -1013,6 +1066,43 @@ struct LockScreenUserSwitchTest {
 
   // A request queued again for an output, then cancelled (typing, Escape) or not taken up when the
   // frame came: the next request gets the whole allowance, not what was left of that one.
+  // A switch queued behind the lock (an output still without its frame) holds the reader back; ended
+  // there, by Escape or by typing, it gives the reader back at once, and only once.
+  static void cancelledQueueGivesTheReaderBack() {
+    ::setenv("XDG_SEAT_PATH", "/org/freedesktop/DisplayManager/Seat0", 1);
+    FakeLogind logind({own()});
+    FakeDisplayManager dm({"/org/freedesktop/DisplayManager/Seat0"}, Reply::Accept);
+    SystemBus bus;
+    auto switcher = settledSwitcher(bus);
+    for (const bool escape : {true, false}) {
+      Fixture f(bus, *switcher);
+      TEST_CHECK(f.lock.m_fingerprint != nullptr);
+      TEST_CHECK(f.lock.requestUserSwitch(std::nullopt) == SwitchUserRequest::Taken);
+      LockSurface& plugged = f.plug(false);
+      TEST_CHECK(drainUntil(bus, [&] { return f.lock.m_switchUserWhenLocked; }));
+      // As handleLocked() would, with the queue in place: the reader stays off.
+      f.lock.startFingerprint();
+      TEST_CHECK(!f.lock.m_fingerprint->active());
+      if (escape) {
+        f.lock.cancelPendingUserSwitch();
+      } else {
+        f.lock.handlePasswordEdited("a");
+      }
+      TEST_CHECK(!f.lock.userSwitchInProgress());
+      TEST_CHECK(f.lock.m_fingerprint->active());
+      // Already listening: cancelling again starts nothing new.
+      f.lock.m_fingerprint->stop();
+      f.lock.m_fingerprint->start();
+      f.lock.cancelPendingUserSwitch();
+      TEST_CHECK(f.lock.m_fingerprint->active());
+      plugged.m_sleepFrameReady = true;
+      f.lock.handleSleepReady();
+      wait(bus, 100);
+      TEST_CHECK(dm.switched().empty());
+      f.lock.m_fingerprint->stop();
+    }
+  }
+
   static void cancelledRequestLeavesNoDeadline() {
     ::setenv("XDG_SEAT_PATH", "/org/freedesktop/DisplayManager/Seat0", 1);
     FakeLogind logind({own()});
@@ -1253,6 +1343,8 @@ int main() {
   targetsKeptForTheRequest();
   destroyedWhileLookingUp();
   ownSessionFoundByProcess();
+  provisionalSeatGivesWayToOurOwn();
+  onlyAutoKnowsOurSession();
   openLoginScreen();
   commandOverride();
   malformedSoleSeatFails();
@@ -1266,6 +1358,7 @@ int main() {
   LockScreenUserSwitchTest::lookupDeadlineKeptAcrossQueue();
   LockScreenUserSwitchTest::logindAppearingKeepsTheLookup();
   LockScreenUserSwitchTest::cancelledRequestLeavesNoDeadline();
+  LockScreenUserSwitchTest::cancelledQueueGivesTheReaderBack();
   LockScreenUserSwitchTest::heldFingerprintMessageGivesWay();
   LockScreenUserSwitchTest::policyChangedBetweenClicks();
   LockScreenUserSwitchTest::activityRefreshWaitsForLogind();

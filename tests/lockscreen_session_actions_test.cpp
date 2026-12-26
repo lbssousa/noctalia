@@ -85,12 +85,21 @@ int main() {
       == std::vector<std::string>({"logout", "shutdown"})
   );
   TEST_CHECK(
-      names(lockscreen::resolveSessionActions(withSwitchUser, defaults, true))
+      names(lockscreen::resolveSessionActions(withSwitchUser, defaults, lockscreen::SwitchUserSupport::Available))
       == std::vector<std::string>({"logout", "switch_user", "shutdown"})
   );
   auto customSwitchUser = action("switch_user");
   customSwitchUser.command = "dm-tool switch-to-greeter";
   TEST_CHECK(lockscreen::resolveSessionActions({customSwitchUser}, defaults) == std::vector{customSwitchUser});
+  // Without a system bus the runner refuses every switch, its own command included: no row either.
+  TEST_CHECK(
+      names(
+          lockscreen::resolveSessionActions(
+              {customSwitchUser, action("shutdown")}, defaults, lockscreen::SwitchUserSupport::None
+          )
+      )
+      == std::vector<std::string>({"shutdown"})
+  );
 
   // The built-in defaults list it after Log Out, and number every row 1 to 6 in order.
   const auto builtin = defaultSessionPanelActions();
@@ -103,7 +112,7 @@ int main() {
       == std::vector<std::string>({"logout", "lock_and_suspend", "reboot", "shutdown"})
   );
   TEST_CHECK(
-      names(lockscreen::resolveSessionActions(builtin, builtin, true))
+      names(lockscreen::resolveSessionActions(builtin, builtin, lockscreen::SwitchUserSupport::Available))
       == std::vector<std::string>({"logout", "switch_user", "lock_and_suspend", "reboot", "shutdown"})
   );
 

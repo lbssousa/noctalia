@@ -167,6 +167,9 @@ private:
   std::string m_seat;
   // A lookup of our own session is under way (refresh() retries one that found nothing).
   bool m_resolvingOwnSession = false;
+  // Our session was only found as logind's "auto" (XDG_SESSION_ID and our PID gave nothing), which
+  // may name another session of the same user: looked up again when sessions come and go.
+  bool m_ownSessionProvisional = false;
   // GDM answers on the bus.
   bool m_gdm = false;
   // The DisplayManager seat asked to switch (empty: none that can): XDG_SEAT_PATH, or the only seat

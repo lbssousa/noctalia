@@ -335,6 +335,14 @@ void SessionActionRunner::setUserSwitcher(UserSwitcher* userSwitcher) { m_userSw
 
 bool SessionActionRunner::canSwitchUser() const { return m_userSwitcher != nullptr && m_userSwitcher->available(); }
 
+lockscreen::SwitchUserSupport SessionActionRunner::switchUserSupport() const {
+  if (m_userSwitcher == nullptr) {
+    return lockscreen::SwitchUserSupport::None;
+  }
+  return m_userSwitcher->available() ? lockscreen::SwitchUserSupport::Available
+                                     : lockscreen::SwitchUserSupport::CommandOnly;
+}
+
 SwitchUserRequest SessionActionRunner::switchUser(std::optional<std::string> command) const {
   logActionContext("switch_user");
   if (m_userSwitcher == nullptr) {

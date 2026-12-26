@@ -113,7 +113,9 @@ namespace {
           && !config->isLockScreenEnabled()) {
         continue;
       }
-      if (lockscreen::isUnavailableSwitchUser(row, runner != nullptr && runner->canSwitchUser())) {
+      if (lockscreen::isUnavailableSwitchUser(
+              row, runner != nullptr ? runner->switchUserSupport() : lockscreen::SwitchUserSupport::None
+          )) {
         continue;
       }
 
