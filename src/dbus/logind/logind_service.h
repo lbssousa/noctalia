@@ -48,11 +48,14 @@ public:
 private:
   void handleLogindRestart(bool present);
   void ensureSessionLockMonitor();
+  void restoreLockFromHint();
 
   SystemBus& m_bus;
   std::unique_ptr<sdbus::IProxy> m_managerProxy;
   std::unique_ptr<sdbus::IProxy> m_sessionProxy;
   bool m_sessionLockIntegrationEnabled = false;
+  // LockedHint is looked at once, when this process first finds its session.
+  bool m_lockHintChecked = false;
   PrepareForSleepCallback m_prepareForSleepCallback;
   SessionLockCallback m_lockCallback;
   SessionLockCallback m_unlockCallback;

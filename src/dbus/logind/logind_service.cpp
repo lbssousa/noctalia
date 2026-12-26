@@ -241,7 +241,40 @@ void LogindService::ensureSessionLockMonitor() {
         refreshActive();
       });
   refreshActive();
+  restoreLockFromHint();
   kLog.info("logind session lock monitor active ({})", std::string(sessionPath->c_str()));
+}
+
+// A shell that died with the session locked (killed, crashed) leaves the compositor locked with no
+// lock screen to unlock it, and logind's LockedHint still set. Lock again: the password, or an
+// Unlock from logind, then frees the session. Asked asynchronously, so the answer arrives after
+// startup has set the lock callback.
+void LogindService::restoreLockFromHint() {
+  if (m_lockHintChecked || m_sessionProxy == nullptr) {
+    return;
+  }
+  m_lockHintChecked = true;
+  try {
+    m_sessionProxy->callMethodAsync("Get")
+        .onInterface("org.freedesktop.DBus.Properties")
+        .withTimeout(std::chrono::seconds(1))
+        .withArguments(std::string{kLogindSessionInterface}, std::string{"LockedHint"})
+        .uponReplyInvoke([this](
+                             std::optional<sdbus::Error> error, // NOLINT(performance-unnecessary-value-param)
+                             const sdbus::Variant& value
+                         ) {
+          if (error.has_value() || !value.containsValueOfType<bool>() || !value.get<bool>()) {
+            return;
+          }
+          if (!m_sessionLockIntegrationEnabled || !m_lockCallback) {
+            return;
+          }
+          kLog.info("session was left locked (logind LockedHint): locking again");
+          m_lockCallback();
+        });
+  } catch (const sdbus::Error& e) {
+    kLog.debug("could not ask for the session's LockedHint property: {}", e.what());
+  }
 }
 
 void LogindService::setSessionLockIntegrationEnabled(bool enabled) {
