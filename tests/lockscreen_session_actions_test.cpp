@@ -2,9 +2,11 @@
 #include "shell/lockscreen/lockscreen_session_actions.h"
 #include "tests/test_check.h"
 
+#include <cstddef>
 #include <string>
 #include <utility>
 #include <vector>
+#include <xkbcommon/xkbcommon-keysyms.h>
 
 namespace {
 
@@ -90,8 +92,12 @@ int main() {
   customSwitchUser.command = "dm-tool switch-to-greeter";
   TEST_CHECK(lockscreen::resolveSessionActions({customSwitchUser}, defaults) == std::vector{customSwitchUser});
 
-  // The built-in defaults list it after Log Out, without a shortcut.
+  // The built-in defaults list it after Log Out, and number every row 1 to 6 in order.
   const auto builtin = defaultSessionPanelActions();
+  TEST_CHECK(builtin.size() == 6);
+  for (std::size_t i = 0; i < builtin.size(); ++i) {
+    TEST_CHECK(builtin[i].shortcut.has_value() && builtin[i].shortcut->sym == XKB_KEY_1 + i);
+  }
   TEST_CHECK(
       names(lockscreen::resolveSessionActions(builtin, builtin))
       == std::vector<std::string>({"logout", "lock_and_suspend", "reboot", "shutdown"})
