@@ -252,6 +252,7 @@ bool LockScreen::lock() {
   clearSensitiveString(m_password);
   m_status = i18n::tr("lockscreen.waiting");
   m_statusIsError = false;
+  m_statusIsLockError = false;
   syncInstances();
   if (m_instances.empty()) {
     kLog.warn("no outputs available for lock screen");
@@ -335,6 +336,7 @@ void LockScreen::finishUnlock() {
   clearSensitiveString(m_password);
   m_status.clear();
   m_statusIsError = false;
+  m_statusIsLockError = false;
   m_wayland->stopKeyRepeat();
   invalidateDesktopCaptures();
   m_activeTransition.reset();
@@ -604,6 +606,7 @@ void LockScreen::onKeyboardEvent(const KeyboardEvent& event) {
     clearSensitiveString(m_password);
     m_status = i18n::tr("lockscreen.password-cleared");
     m_statusIsError = false;
+    m_statusIsLockError = false;
     updatePromptOnSurfaces();
     return;
   }
@@ -958,6 +961,7 @@ void LockScreen::handleLocked(void* data, ext_session_lock_v1* /*lock*/) {
   // Idle status is empty; the surface renders the password hint itself.
   self->m_status.clear();
   self->m_statusIsError = false;
+  self->m_statusIsLockError = false;
   for (auto& instance : self->m_instances) {
     instance.surface->setLockedState(true);
     instance.surface->setOnLogin([self] { self->tryAuthenticate(); });
@@ -1014,6 +1018,7 @@ void LockScreen::handleFinished(void* data, ext_session_lock_v1* /*lock*/) {
   clearSensitiveString(self->m_password);
   self->m_status.clear();
   self->m_statusIsError = false;
+  self->m_statusIsLockError = false;
   self->invalidateDesktopCaptures();
   self->m_activeTransition.reset();
   self->m_transitionSuppressed = false;
@@ -1680,6 +1685,13 @@ void LockScreen::stopFingerprint() {
   if (m_fingerprint != nullptr) {
     m_fingerprint->stop();
   }
+  // Nor may the cue: a stopped reader is not listening, whatever it last reported.
+  if (m_fingerprintState != FingerprintState::Unavailable) {
+    forgetFingerprintState();
+    if (isActive()) {
+      updatePromptOnSurfaces();
+    }
+  }
 }
 
 void LockScreen::clearFingerprintErrorHold() {
@@ -2156,10 +2168,12 @@ void LockScreen::onSessionActiveChanged(std::optional<bool> active) {
     m_userSwitchTimer.stop();
   }
   if (m_locked && !m_unlocking) {
-    m_status.clear();
-    m_statusIsError = false;
-    m_statusIsLockError = false;
-    updatePromptOnSurfaces();
+    // A password check accepted while logind was silent, or its failure, keeps its message.
+    if (!m_authenticating && !m_statusIsLockError) {
+      m_status.clear();
+      m_statusIsError = false;
+      updatePromptOnSurfaces();
+    }
     startFingerprint();
   }
 }

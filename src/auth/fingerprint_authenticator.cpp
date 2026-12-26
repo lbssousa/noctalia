@@ -39,6 +39,10 @@ namespace {
   constexpr auto kResumeWindow = std::chrono::seconds(5);
   constexpr auto kResumeRetryDelay = std::chrono::seconds(1);
   constexpr int kMaxResumeRetries = 3;
+  // A greeter or another session may still be letting the reader go when this session gets the
+  // seat back: a refused Claim is asked again a few times before giving up.
+  constexpr auto kBusyRetryDelay = std::chrono::seconds(1);
+  constexpr int kMaxBusyRetries = 5;
 
   enum class MatchResult {
     Invalid,
@@ -68,9 +72,19 @@ namespace {
   }
 
   bool isRecoverableVerifyStartError(const sdbus::Error& error) {
-    // Suspend/resume can drop the claim while the proxy survives; only that case is worth
-    // recreating+reclaiming. Other VerifyStart failures are permanent for this lock attempt.
-    return error.getName() == sdbus::Error::Name{"net.reactivated.Fprint.Error.ClaimDevice"};
+    // Suspend/resume can drop the claim while the proxy survives, and a reader unplugged and
+    // plugged back (or a restarted fprintd) comes back under a new object path: worth recreating
+    // the proxy and claiming again. Other VerifyStart failures are permanent for this lock attempt.
+    const auto& name = error.getName();
+    return name == sdbus::Error::Name{"net.reactivated.Fprint.Error.ClaimDevice"}
+    || name == sdbus::Error::Name{"net.reactivated.Fprint.Error.NoSuchDevice"}
+    || name == sdbus::Error::Name{"org.freedesktop.DBus.Error.UnknownObject"}
+    || name == sdbus::Error::Name{"org.freedesktop.DBus.Error.UnknownMethod"}
+    || name == sdbus::Error::Name{"org.freedesktop.DBus.Error.ServiceUnknown"};
+  }
+
+  bool isAlreadyInUse(const sdbus::Error& error) {
+    return error.getName() == sdbus::Error::Name{"net.reactivated.Fprint.Error.AlreadyInUse"};
   }
 
   // The reader has nothing to verify against, or this user may not use it: no retry will help.
@@ -154,6 +168,7 @@ void FingerprintAuthenticator::beginLock() {
   m_mismatches = 0;
   m_deviceErrors = 0;
   m_nextActivityRetry = {};
+  m_sawDevice = false;
 }
 
 void FingerprintAuthenticator::start() {
@@ -163,12 +178,27 @@ void FingerprintAuthenticator::start() {
 
   m_active = true;
   ++m_generation;
+  m_busyRetries = 0;
   if (m_mismatches >= kMaxMismatches) {
     // Restarted within the same lock: the budget is spent, so the reader stays with fprintd.
     m_abort = true;
     m_disconnected = false;
     emitState(FingerprintState::Exhausted);
     emitStatus(i18n::tr("auth.fingerprint.too-many-attempts"), true);
+    return;
+  }
+  if (m_deviceErrors > kMaxDeviceErrors) {
+    // Likewise for a reader that kept failing earlier in this lock.
+    m_abort = true;
+    m_disconnected = false;
+    emitState(FingerprintState::Disconnected);
+    emitStatus(i18n::tr("auth.fingerprint.error"), true);
+    return;
+  }
+  if (m_orphanDevice != nullptr) {
+    // The previous run's Claim is still unanswered: claiming again now would be refused while it
+    // holds the reader. Arm once it is settled.
+    m_armAfterOrphan = true;
     return;
   }
   armVerification();
@@ -190,7 +220,14 @@ void FingerprintAuthenticator::stop() {
   ++m_generation;
   m_active = false;
   m_verifying = false;
-  m_claiming = false;
+  m_armAfterOrphan = false;
+  if (std::exchange(m_claiming, false) && m_device != nullptr && m_orphanDevice == nullptr) {
+    // fprintd may already have handed us the reader without our having heard: keep the proxy until
+    // the Claim is answered, and Release then if it was granted (settleOrphanClaim).
+    m_orphanDevice = std::move(m_device);
+    m_claimed = false;
+    return;
+  }
   // Release even after verify-disconnected: fprintd also reports libfprint's recoverable TOO_HOT
   // cutoff that way and keeps our claim until Release or until this long-lived connection closes.
   // Not while asleep, though: fprintd has powered the sensor down and would never answer. The
@@ -198,6 +235,29 @@ void FingerprintAuthenticator::stop() {
   if (!m_sleeping) {
     releaseDevice();
   }
+}
+
+void FingerprintAuthenticator::settleOrphanClaim(bool claimed) {
+  if (m_orphanDevice == nullptr) {
+    return;
+  }
+  if (claimed) {
+    // Sent now, ahead of any new Claim on this connection, so fprintd sees them in that order. No
+    // reply is awaited: the proxy goes away right after.
+    try {
+      m_orphanDevice->callMethod("Release").onInterface(kDeviceInterface).dontExpectReply();
+      kLog.info("released fingerprint device claimed after stop");
+    } catch (const sdbus::Error& e) {
+      kLog.debug("could not release fingerprint device: {}", e.what());
+    }
+  }
+  // Still inside the proxy's own reply handler: destroy it afterwards.
+  m_orphanTimer.start(std::chrono::milliseconds(1), [this] {
+    m_orphanDevice.reset();
+    if (std::exchange(m_armAfterOrphan, false) && m_active) {
+      armVerification();
+    }
+  });
 }
 
 bool FingerprintAuthenticator::createDeviceProxy() {
@@ -214,6 +274,7 @@ bool FingerprintAuthenticator::createDeviceProxy() {
   }
 
   kLog.info("using fingerprint device {}", path.c_str());
+  m_sawDevice = true;
   try {
     m_device = sdbus::createProxy(m_bus.connection(), kFprintBusName, path);
   } catch (const sdbus::Error& e) {
@@ -268,9 +329,13 @@ void FingerprintAuthenticator::claimDevice() {
   m_device->callMethodAsync("Claim")
       .onInterface(kDeviceInterface)
       .withArguments(std::string{})
-      .uponReplyInvoke([this, generation = m_generation](std::optional<sdbus::Error> e) {
+      .uponReplyInvoke([this, generation = m_generation, device = m_device.get()](std::optional<sdbus::Error> e) {
         if (generation != m_generation) {
-          return; // stop() came in between; it already reset the claim state
+          // stop() came in between and kept this proxy (m_orphanDevice) for exactly this answer.
+          if (device == m_orphanDevice.get()) {
+            settleOrphanClaim(!e.has_value());
+          }
+          return;
         }
         m_claiming = false;
         if (e.has_value()) {
@@ -280,6 +345,21 @@ void FingerprintAuthenticator::claimDevice() {
             return;
           }
           emitState(FingerprintState::Unavailable);
+          if (isAlreadyInUse(*e) && m_busyRetries < kMaxBusyRetries && m_active && !m_sleeping && !m_abort) {
+            ++m_busyRetries;
+            m_retryTimer.start(kBusyRetryDelay, [this] {
+              if (m_active && !m_sleeping && !m_abort) {
+                claimDevice();
+              }
+            });
+            return;
+          }
+          if (isAlreadyInUse(*e)) {
+            // Someone else kept the reader: let local input try again later (retryOnActivity), as
+            // after a disconnect, rather than leave it unusable for the rest of this lock.
+            m_abort = true;
+            m_disconnected = true;
+          }
           return;
         }
         kLog.info("claimed fingerprint device");
@@ -300,6 +380,11 @@ void FingerprintAuthenticator::startVerify(bool /*isRetry*/) {
     if (!createDeviceProxy()) {
       m_verifying = false;
       emitState(FingerprintState::Unavailable);
+      if (m_sawDevice) {
+        // Unplugged since: local input looks again now and then (retryOnActivity).
+        m_abort = true;
+        m_disconnected = true;
+      }
       return;
     }
 

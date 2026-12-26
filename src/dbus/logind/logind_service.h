@@ -49,6 +49,10 @@ private:
   void handleLogindRestart(bool present);
   void ensureSessionLockMonitor();
   void restoreLockFromHint();
+  void bindSession(const sdbus::ObjectPath& sessionPath, bool provisional);
+  // Our session was found only through logind's "auto": look it up again, and follow ours if it
+  // turns out to be another one.
+  void revisitProvisionalSession();
 
   SystemBus& m_bus;
   std::unique_ptr<sdbus::IProxy> m_managerProxy;
@@ -56,6 +60,7 @@ private:
   bool m_sessionLockIntegrationEnabled = false;
   // LockedHint is looked at once, when this process first finds its session.
   bool m_lockHintChecked = false;
+  bool m_sessionProvisional = false;
   PrepareForSleepCallback m_prepareForSleepCallback;
   SessionLockCallback m_lockCallback;
   SessionLockCallback m_unlockCallback;
