@@ -178,7 +178,6 @@ void FingerprintAuthenticator::start() {
 
   m_active = true;
   ++m_generation;
-  m_busyRetries = 0;
   if (m_mismatches >= kMaxMismatches) {
     // Restarted within the same lock: the budget is spent, so the reader stays with fprintd.
     m_abort = true;
@@ -208,6 +207,9 @@ void FingerprintAuthenticator::armVerification() {
   m_disconnected = false;
   m_abort = false;
   m_reclaimAttempted = false;
+  // A fresh run of busy-reader retries each time: at start, and when local input tries again
+  // (retryOnActivity, at most every kActivityRetryInterval) after the reader stayed someone else's.
+  m_busyRetries = 0;
   if (m_sleeping) {
     return;
   }
@@ -374,6 +376,12 @@ void FingerprintAuthenticator::startVerify(bool /*isRetry*/) {
   if (!m_active || m_sleeping || m_abort) {
     return;
   }
+  if (m_orphanDevice != nullptr) {
+    // A stopped run's Claim is still unanswered (a resume can get here before it is): a second
+    // Claim now would race it. Arm once it is settled (settleOrphanClaim).
+    m_armAfterOrphan = true;
+    return;
+  }
   m_verifying = true;
 
   if (m_device == nullptr) {
@@ -393,6 +401,12 @@ void FingerprintAuthenticator::startVerify(bool /*isRetry*/) {
     return;
   }
   if (m_claiming) {
+    return;
+  }
+  if (!m_claimed) {
+    // The proxy outlived the claim: a Claim refused while someone else held the reader, or a
+    // release. fprintd refuses VerifyStart from a client that holds no claim.
+    claimDevice();
     return;
   }
 

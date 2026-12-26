@@ -167,6 +167,28 @@ namespace {
     noctalia::test::failCheck("timed out waiting for D-Bus state");
   }
 
+  // Pumps for a while, for timers measured in seconds.
+  void drainFor(SystemBus& bus, std::chrono::milliseconds duration) {
+    const auto deadline = std::chrono::steady_clock::now() + duration;
+    while (std::chrono::steady_clock::now() < deadline) {
+      pump(bus);
+      std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+  }
+
+  template <typename Predicate>
+  void drainUntil(SystemBus& bus, Predicate&& predicate, std::chrono::milliseconds timeout) {
+    const auto deadline = std::chrono::steady_clock::now() + timeout;
+    while (std::chrono::steady_clock::now() < deadline) {
+      pump(bus);
+      if (std::invoke(predicate)) {
+        return;
+      }
+      std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    noctalia::test::failCheck("timed out waiting for D-Bus state");
+  }
+
   // Lets any stray follow-up calls (re-arms, retries) reach the fake before asserting on counts.
   void settle(SystemBus& bus) {
     for (int i = 0; i < 100; ++i) {
@@ -518,6 +540,34 @@ namespace {
     TEST_CHECK(fake.owner().empty());
   }
 
+  // The reader stayed someone else's through every busy retry: once freed, local input claims it
+  // again before asking to verify, rather than send VerifyStart on the refused claim.
+  void readerFreedAfterTheRetriesIsClaimedOnActivity() {
+    FakeFprintd fake;
+    auto foreign = sdbus::createSessionBusConnection();
+    auto foreignDevice = sdbus::createProxy(*foreign, kFprintBusName, kDevicePath);
+    foreignDevice->callMethod("Claim").onInterface(kDeviceInterface).withArguments(std::string{});
+
+    SystemBus bus;
+    FingerprintAuthenticator auth(bus);
+    const std::string self = bus.connection().getUniqueName();
+
+    auth.start();
+    // The first Claim and five retries, a second apart.
+    drainUntil(bus, [&] { return fake.calls("Claim", self) == 6; }, std::chrono::seconds(10));
+    drainFor(bus, std::chrono::milliseconds(1300));
+    TEST_CHECK(fake.calls("Claim", self) == 6);
+    foreignDevice->callMethod("Release").onInterface(kDeviceInterface);
+
+    auth.retryOnActivity();
+    drainUntil(bus, [&] { return fake.accepted("VerifyStart", self) == 1; });
+    TEST_CHECK(fake.accepted("Claim", self) == 1);
+    TEST_CHECK(fake.calls("VerifyStart", self) == 1);
+    TEST_CHECK(fake.owner() == self);
+    auth.stop();
+    TEST_CHECK(fake.owner().empty());
+  }
+
 } // namespace
 
 namespace {
@@ -664,6 +714,7 @@ int main() {
   claimAnsweredAfterStopIsReleased();
   startRightAfterStopWaitsForTheOldClaim();
   busyReaderIsClaimedOnceFreed();
+  readerFreedAfterTheRetriesIsClaimedOnActivity();
   autoSessionGivesWayToOurOwn();
   return 0;
 }
