@@ -66,7 +66,7 @@ With none of these, the action is hidden in the session menu, the launcher and t
 
 Settings → Power → Session panel lists entries inline with reorder and **Show**; the cog on a row edits behavior, label, command, icon, shortcut, countdown and style. **Add action** appends a custom-command entry, and **Grid Layout** with **Columns** sets the layout.
 
-- The five default actions other than **Switch User** get shortcuts **1** to **5**. Pressing one while the menu is open runs the action, or starts its countdown.
+- The six default actions get shortcuts **1** to **6**, in order (**3** goes unused where **Switch User** is hidden). Pressing one while the menu is open runs the action, or starts its countdown.
 - Arrow keys follow the resulting rows and columns.
 
 ## Actions
@@ -80,7 +80,7 @@ Each `[[shell.session.actions]]` entry takes:
 | `command`             | string | *unset*     | Run with `/bin/sh -c` instead of the built-in handler. Required for `action = "command"`.                                          |
 | `label`               | string | *unset*     | Button label (otherwise translated defaults).                                                                                      |
 | `glyph`               | string | *unset*     | Bar-style icon id. In Settings, pick it from the icon preview in the row's cog editor.                                             |
-| `shortcut`            | string | `"1"`–`"5"` | Key that triggers the action while the menu is open: any XKB key name (`1`, `F1`, `Escape`) or combo (`Ctrl+1`). Clear to disable. |
+| `shortcut`            | string | `"1"`–`"6"` | Key that triggers the action while the menu is open: any XKB key name (`1`, `F1`, `Escape`) or combo (`Ctrl+1`). Clear to disable. |
 | `lockscreen_shortcut` | string | *unset*     | Key that triggers the action from the lock screen. See [Lock screen shortcuts](#lock-screen-shortcuts).                            |
 | `countdown_seconds`   | number | `0`         | First activation starts a countdown on the button; activate again to run now. **Escape** or moving to another entry cancels.       |
 | `variant`             | string | `"default"` | Button style: `default`, `primary`, `secondary`, `destructive` or `outline`.                                                       |
