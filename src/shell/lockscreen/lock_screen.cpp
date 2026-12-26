@@ -955,7 +955,8 @@ void LockScreen::handleLocked(void* data, ext_session_lock_v1* /*lock*/) {
   }
   self->m_lockPending = false;
   self->m_locked = true;
-  if (self->m_userSwitcher != nullptr) {
+  // A switch queued before the lock was up looks availability up itself once it goes ahead.
+  if (self->m_userSwitcher != nullptr && !self->m_switchUserWhenLocked) {
     self->m_userSwitcher->refresh();
   }
   // Idle status is empty; the surface renders the password hint itself.
@@ -1673,7 +1674,8 @@ void LockScreen::startFingerprint() {
   }
   // Still listening (kept through a password check) or out of fingerprints: nothing to re-arm. A
   // restart within the same lock never refills the budget (FingerprintAuthenticator::beginLock).
-  if (m_fingerprint->active() || userSwitchPending() || m_readerWaitsForActivity || m_readerWaitsForInput) {
+  // Nor while a switch is on its way, queued behind the lock included: the login screen gets the reader.
+  if (m_fingerprint->active() || userSwitchInProgress() || m_readerWaitsForActivity || m_readerWaitsForInput) {
     return;
   }
   m_fingerprint->start();
@@ -1992,6 +1994,11 @@ std::function<void()> LockScreen::userSwitchCommandFailed() {
     m_userSwitchTimer.stop();
     // The command did not get anyone to the seat: the reader may come back right away.
     m_readerWaitsForInput = false;
+    // A password typed since is being checked: its outcome speaks for itself.
+    if (m_authenticating) {
+      startFingerprint();
+      return;
+    }
     showUserSwitchFailed();
   };
 }
@@ -2031,6 +2038,8 @@ void LockScreen::awaitUserSwitch(UserSwitcher::Result result) {
 }
 
 bool LockScreen::userSwitchInProgress() const { return m_switchUserWhenLocked || userSwitchPending(); }
+
+bool LockScreen::sessionMayHaveSeat() const { return m_authPolicy.activity() != lockscreen::SessionActivity::Inactive; }
 
 bool LockScreen::userSwitchPending() const {
   return m_userSwitchBusy || m_userSwitchTimer.active() || m_userSwitchLookupTimer.active() || m_confirmingUserSwitch;
@@ -2116,11 +2125,22 @@ void LockScreen::onSessionActiveChanged(std::optional<bool> active) {
       !active.has_value() ? SessionActivity::Unknown : (*active ? SessionActivity::Active : SessionActivity::Inactive);
   // The answer to the query made when a switch request timed out: still ours means it failed (or, when
   // nobody answered the request, that it could not be confirmed).
-  if (std::exchange(m_confirmingUserSwitch, false) && next == SessionActivity::Active && m_locked && !m_unlocking) {
+  const bool confirming = std::exchange(m_confirmingUserSwitch, false) && m_locked && !m_unlocking;
+  if (confirming && next == SessionActivity::Active) {
+    m_activityRetryTimer.stop();
     m_authPolicy.setActivity(next);
     showUserSwitchFailed(m_userSwitchResult);
     return;
   }
+  applySessionActivity(next);
+  // logind silent: whether the seat moved cannot be told. Say so rather than end the wait quietly.
+  if (confirming && next == SessionActivity::Unknown && m_locked && !m_unlocking) {
+    showUserSwitchFailed(UserSwitcher::Result::Uncertain);
+  }
+}
+
+void LockScreen::applySessionActivity(lockscreen::SessionActivity next) {
+  using lockscreen::SessionActivity;
   m_activityRetryTimer.stop();
   if (next == SessionActivity::Unknown && m_refreshActivity && isActive()) {
     m_activityRetryTimer.start(kActivityRetryInterval, [this] {

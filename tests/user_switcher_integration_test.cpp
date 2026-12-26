@@ -396,6 +396,19 @@ namespace {
     }
   }
 
+  // The display manager's one seat, under a path that is not a display manager seat: a failure to
+  // report, not a missing display manager to step past.
+  void malformedSoleSeatFails() {
+    ::unsetenv("XDG_SEAT_PATH");
+    FakeLogind logind({own()});
+    FakeDisplayManager dm({"/org/example/Seat0"}, Reply::Accept);
+    SystemBus bus;
+    auto switcher = settledSwitcher(bus);
+    TEST_CHECK(switcher->available());
+    TEST_CHECK(switcher->blockedResult() == std::optional<Result>(Result::Failed));
+    TEST_CHECK(dm.switched().empty());
+  }
+
   // The display manager answers `first`; GDM would accept. Only a missing way moves on to GDM: a
   // refusal is a decision, and no reply in time means the switch may be under way.
   void firstAnswerDecidesWhetherToMoveOn() {
@@ -1141,6 +1154,40 @@ struct LockScreenUserSwitchTest {
   // Without logind: an accepted request ends the wait without an error, but the reader stays released
   // (a login screen may be using it) until input reaches the lock screen. No answer reads "could not
   // confirm"; a policy refusal has its own message, and the reader comes back at once.
+  // The confirmation asked when a switch timed out gets no answer from logind either: the wait ends
+  // with "could not be confirmed", not silently.
+  static void unansweredConfirmationIsReported() {
+    FakeLogind logind({own()});
+    SystemBus bus;
+    auto switcher = settledSwitcher(bus);
+    Fixture f(bus, *switcher);
+    f.lock.m_authPolicy.setActivity(lockscreen::SessionActivity::Unknown);
+    f.lock.m_userSwitchResult = UserSwitcher::Result::Accepted;
+    f.lock.m_confirmingUserSwitch = true;
+    f.lock.onSessionActiveChanged(std::nullopt);
+    TEST_CHECK(!f.lock.userSwitchInProgress());
+    TEST_CHECK(f.lock.m_statusIsError);
+    TEST_CHECK(f.lock.m_status == i18n::tr("lockscreen.switch-user.unconfirmed"));
+  }
+
+  // A command that fails while a password typed since is being checked leaves the "authenticating"
+  // message alone: the check's outcome speaks for itself.
+  static void commandFailureDuringPasswordCheck() {
+    FakeLogind logind({own()});
+    SystemBus bus;
+    auto switcher = settledSwitcher(bus);
+    Fixture f(bus, *switcher);
+    TEST_CHECK(f.lock.requestUserSwitch(std::string("sleep 0.2; exit 1")) == SwitchUserRequest::Taken);
+    f.lock.m_authenticating = true;
+    f.lock.m_status = i18n::tr("lockscreen.authenticating");
+    f.lock.m_statusIsError = false;
+    wait(bus, 700);
+    TEST_CHECK(f.lock.m_status == i18n::tr("lockscreen.authenticating"));
+    TEST_CHECK(!f.lock.m_statusIsError);
+    TEST_CHECK(!f.lock.m_userSwitchTimer.active());
+    f.lock.m_authenticating = false;
+  }
+
   static void withoutLogind() {
     ::setenv("XDG_SEAT_PATH", "/org/freedesktop/DisplayManager/Seat0", 1);
     struct Case {
@@ -1208,6 +1255,7 @@ int main() {
   ownSessionFoundByProcess();
   openLoginScreen();
   commandOverride();
+  malformedSoleSeatFails();
   LockScreenUserSwitchTest::run();
   LockScreenUserSwitchTest::withoutLogind();
   LockScreenUserSwitchTest::outputPluggedDuringLookup();
@@ -1221,5 +1269,7 @@ int main() {
   LockScreenUserSwitchTest::heldFingerprintMessageGivesWay();
   LockScreenUserSwitchTest::policyChangedBetweenClicks();
   LockScreenUserSwitchTest::activityRefreshWaitsForLogind();
+  LockScreenUserSwitchTest::unansweredConfirmationIsReported();
+  LockScreenUserSwitchTest::commandFailureDuringPasswordCheck();
   return 0;
 }

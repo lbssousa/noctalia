@@ -61,6 +61,8 @@ public:
   void setUserSwitcher(UserSwitcher* userSwitcher);
   // A switch requested and not yet settled: waiting for the lock, asked, or awaiting logind.
   [[nodiscard]] bool userSwitchInProgress() const;
+  // False only once logind says another session has the seat.
+  [[nodiscard]] bool sessionMayHaveSeat() const;
   /// Hands the seat to a login screen (or runs `command`), leaving this session locked. While a lock
   /// is still pending, this happens once the compositor confirms it. Refused while another switch is
   /// pending (the first one's command stays) and while a password is being checked.
@@ -206,6 +208,8 @@ private:
   // Forgets every switch request, queued or under way, without touching the reader: answers still due
   // are ignored.
   void dropUserSwitch();
+  // onSessionActiveChanged past the answer to a switch confirmation.
+  void applySessionActivity(lockscreen::SessionActivity next);
   // The lock ends (unlocked, aborted, or finished by the compositor): no request, wait or held-back
   // reader outlives it into the next lock.
   void endUserSwitchCycle();

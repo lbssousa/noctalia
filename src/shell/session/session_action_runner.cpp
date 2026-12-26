@@ -345,6 +345,16 @@ SwitchUserRequest SessionActionRunner::switchUser(std::optional<std::string> com
   if (m_lockScreen.userSwitchInProgress()) {
     return SwitchUserRequest::InProgress;
   }
+  // Nowhere to go any more (a menu opened before the login screen closed), or asked from outside the
+  // seat (IPC while another session is in front): refused, still without locking.
+  if (!command.has_value() && !m_userSwitcher->available()) {
+    kLog.info("switch_user: refused, no login screen to switch to");
+    return SwitchUserRequest::Unavailable;
+  }
+  if (!m_lockScreen.sessionMayHaveSeat()) {
+    kLog.info("switch_user: refused, another session has the seat");
+    return SwitchUserRequest::Unavailable;
+  }
   // Never leave this session unlocked behind another user's: no lock, no switch. A lock still
   // pending opens the switcher once the compositor confirms it.
   if (!m_lockScreen.isActive() && !requestLock(m_lockScreen)) {
