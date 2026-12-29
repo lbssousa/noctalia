@@ -131,11 +131,12 @@ lib.warnIf cudaSupport
 
   # nix-config (lbssousa/nix-config-noctalia): the lock screen authenticates
   # against "noctalia-lock", a password stack without pam_fprintd (the shell
-  # drives the reader itself); see modules/nixos/security/pam-policy.nix
-  # there. Unit tests run in checkPhase.
+  # drives the reader itself), and a security key against "noctalia-lock-key";
+  # see modules/nixos/security/pam-policy.nix there. Unit tests run in checkPhase.
   mesonFlags = [
     "-Dtests=enabled"
     "-Dpam_service=noctalia-lock"
+    "-Dpam_service_security_key=noctalia-lock-key"
   ];
 
   doCheck = stdenv.buildPlatform.canExecute stdenv.hostPlatform;

@@ -989,9 +989,17 @@
     "authentication-failed": "Falha na autenticação",
     "caps-lock-on": "Caps Lock está ativo",
     "password-cleared": "Senha apagada",
+    "password-fingerprint-or-security-key-placeholder": "Senha, digital ou chave de segurança",
     "password-or-fingerprint-placeholder": "Senha ou digital",
+    "password-or-security-key-placeholder": "Senha ou chave de segurança",
     "password-placeholder": "Senha",
     "ready": "Digite sua senha e pressione Enter.",
+    "security-key-failed": "PIN incorreto, ou a chave não foi tocada a tempo",
+    "security-key-pin-placeholder": "PIN da chave de segurança",
+    "security-key-pin-ready": "Digite o PIN da chave de segurança e tecle Enter.",
+    "security-key-pin-wrong": "PIN da chave de segurança incorreto",
+    "security-key-ready": "Digite a senha ou toque na chave de segurança.",
+    "security-key-touch": "Toque na chave de segurança",
     "switch-user": {
       "denied": "O sistema não permite trocar de usuário",
       "failed": "Não foi possível trocar de usuário",
@@ -999,6 +1007,8 @@
       "unconfirmed": "Não foi possível confirmar a troca de usuário"
     },
     "unlocked": "Destrancado",
+    "use-password": "Usar senha",
+    "use-security-key": "Usar chave de segurança",
     "waiting": "Aguardando confirmação de tranca…"
   },
   "notifications": {
@@ -2805,6 +2815,10 @@
         "monitors": {
           "description": "Escolha em quais monitores a tela de bloqueio será exibida; deixe em branco para exibir em todos os monitores",
           "label": "Monitores"
+        },
+        "security-key": {
+          "description": "Com uma chave FIDO2 cadastrada conectada, pede o PIN dela (ou um toque) no lugar da senha, com um botão para alternar entre os dois",
+          "label": "Desbloqueio com Chave de Segurança"
         },
         "tint-color": {
           "description": "Cor da tonalidade do fundo da Tela de Bloqueio",

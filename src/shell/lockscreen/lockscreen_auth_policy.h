@@ -43,6 +43,8 @@ namespace lockscreen {
     [[nodiscard]] bool acceptPasswordSuccess(std::uint64_t generation);
     // A fingerprint match: wins over a password check in flight; true at most once per lock.
     [[nodiscard]] bool acceptFingerprintMatch();
+    // The same for a security key.
+    [[nodiscard]] bool acceptSecurityKey() { return acceptFingerprintMatch(); }
     // Drops any check in flight: its result will not count.
     void invalidate() noexcept { ++m_generation; }
 
