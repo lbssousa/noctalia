@@ -641,6 +641,26 @@ LockSurface::LockSurface(WaylandConnection& connection, ConfigService* config) :
       })
   );
 
+  // Only with a security key plugged in: the key or the password, in the same field.
+  m_loginContentRow->addChild(
+      ui::button({
+          .out = &m_keyToggleButton,
+          .text = "",
+          .glyph = "key",
+          .glyphSize = 16.0F,
+          .variant = ButtonVariant::Secondary,
+          .visible = false,
+          .onClick =
+              [this] {
+                if (m_onToggleSecurityKey) {
+                  m_onToggleSecurityKey();
+                }
+                focusPasswordField();
+              },
+          .configure = [](Button& button) { button.setZIndex(2); },
+      })
+  );
+
   m_loginPanel->addChild(
       ui::flex(
           FlexDirection::Horizontal,
@@ -1361,6 +1381,9 @@ void LockSurface::layoutScene(std::uint32_t width, std::uint32_t height) {
     if (m_fingerprintGlyph != nullptr) {
       m_fingerprintGlyph->setVisible(false);
     }
+    if (m_keyToggleButton != nullptr) {
+      m_keyToggleButton->setVisible(false);
+    }
     if (m_authPanel != nullptr) {
       m_authPanel->setVisible(false);
     }
@@ -1686,7 +1709,15 @@ void LockSurface::layoutScene(std::uint32_t width, std::uint32_t height) {
   if (m_fingerprintGlyph != nullptr) {
     m_fingerprintGlyph->setGlyphSize(std::round(controlHeight * 0.6F));
   }
-  syncFingerprintCue();
+  if (m_keyToggleButton != nullptr) {
+    m_keyToggleButton->setStyleRadius(loginStyle.inputRadius);
+    m_keyToggleButton->setFontSize(captionSize);
+    m_keyToggleButton->setGlyphSize(sessionGlyphSize);
+    m_keyToggleButton->setMinHeight(controlHeight);
+    m_keyToggleButton->setMaxHeight(controlHeight);
+    m_keyToggleButton->setMinWidth(controlHeight);
+  }
+  syncReaderCues();
 
   m_loginPanel->arrange(renderer, LayoutRect{panelX, panelY, panelWidth, panelHeight});
 
@@ -1779,7 +1810,19 @@ void LockSurface::playFingerprintNoMatch() {
   );
 }
 
-void LockSurface::syncFingerprintCue() {
+void LockSurface::setKeyPrompt(const lockscreen::KeyPromptView& prompt) {
+  if (m_keyPrompt == prompt) {
+    return;
+  }
+  m_keyPrompt = prompt;
+  requestLayout();
+}
+
+void LockSurface::setOnToggleSecurityKey(std::function<void()> onToggle) {
+  m_onToggleSecurityKey = std::move(onToggle);
+}
+
+void LockSurface::syncReaderCues() {
   if (m_fingerprintGlyph == nullptr) {
     return;
   }
@@ -1826,11 +1869,33 @@ void LockSurface::syncFingerprintCue() {
     m_fingerprintGlyph->setOpacity(opacity);
   }
 
+  if (m_keyToggleButton != nullptr) {
+    const bool showToggle = m_locked && !m_blackout && isLoginBoxEnabled() && m_keyPrompt.toggle;
+    m_keyToggleButton->setVisible(showToggle);
+    if (showToggle) {
+      // The compact box has no room for a label next to the field.
+      const bool labelled = resolveLoginStyle().layout == lockscreen_login_box::LayoutMode::Regular;
+      m_keyToggleButton->setGlyph(m_keyPrompt.pinField ? "password" : "key");
+      m_keyToggleButton->setText(
+          !labelled ? std::string{}
+                    : i18n::tr(m_keyPrompt.pinField ? "lockscreen.use-password" : "lockscreen.use-security-key")
+      );
+      // Also while the key waits for its touch: that is when the password may be wanted instead.
+      m_keyToggleButton->setEnabled(!m_authenticating || m_keyPrompt.pinField);
+    }
+  }
+
   if (m_passwordField != nullptr) {
-    m_passwordField->setPlaceholder(
-        listening ? i18n::tr("lockscreen.password-or-fingerprint-placeholder")
-                  : i18n::tr("lockscreen.password-placeholder")
-    );
+    const char* placeholder = "lockscreen.password-placeholder";
+    if (m_keyPrompt.pinField) {
+      placeholder = "lockscreen.security-key-pin-placeholder";
+    } else if (m_keyPrompt.touch) {
+      placeholder = listening ? "lockscreen.password-fingerprint-or-security-key-placeholder"
+                              : "lockscreen.password-or-security-key-placeholder";
+    } else if (listening) {
+      placeholder = "lockscreen.password-or-fingerprint-placeholder";
+    }
+    m_passwordField->setPlaceholder(i18n::tr(placeholder));
   }
 }
 
@@ -1845,7 +1910,7 @@ void LockSurface::concealPassword() {
 }
 
 void LockSurface::updateCopy() {
-  syncFingerprintCue();
+  syncReaderCues();
   // Reader updates arrive while typing: rewriting an unchanged value would move the caret and break
   // an IME composition.
   if (m_passwordField->value() != m_password) {
@@ -2227,7 +2292,10 @@ std::string LockSurface::resolveStatusText(const lockscreen_login_box::LoginBoxS
   if (m_authenticating || !m_status.empty()) {
     return m_status;
   }
-  return i18n::tr("lockscreen.ready");
+  if (m_keyPrompt.pinField) {
+    return i18n::tr("lockscreen.security-key-pin-ready");
+  }
+  return i18n::tr(m_keyPrompt.touch ? "lockscreen.security-key-ready" : "lockscreen.ready");
 }
 
 void LockSurface::applyWallpaperTexture() {
