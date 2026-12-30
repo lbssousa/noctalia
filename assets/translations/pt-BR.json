@@ -2802,7 +2802,7 @@
         },
         "lock-home": {
           "label": "Bloquear o home ao bloquear a tela",
-          "description": "Em contas do systemd-homed, exige a senha ou uma chave de segurança cadastrada para reabrir o home criptografado."
+          "description": "Em contas do systemd-homed, bloquear a tela também bloqueia o home criptografado e abre a tela de login. Para retomar a sessão, use a senha ou uma chave de segurança cadastrada. A impressão digital não estará disponível."
         },
         "fingerprint": {
           "description": "Desbloquear com um leitor de impressão digital por meio do fprintd, junto com uma da senha digitada",

@@ -2819,7 +2819,7 @@
         },
         "lock-home": {
           "label": "Lock home when locking the screen",
-          "description": "For systemd-homed accounts, require a password or enrolled security key to reopen the encrypted home."
+          "description": "For systemd-homed accounts, locking the screen also locks the encrypted home directory and opens the login screen. To resume your session, use your password or an enrolled security key. Fingerprint unlock is unavailable."
         },
         "fingerprint": {
           "description": "Unlock with a fingerprint reader via fprintd, alongside password entry",
