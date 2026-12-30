@@ -9,6 +9,7 @@
 #include "render/core/texture_manager.h"
 #include "render/scene/input_dispatcher.h"
 #include "render/scene/node.h"
+#include "shell/lockscreen/lockscreen_key_prompt.h"
 #include "shell/lockscreen/lockscreen_login_box.h"
 #include "shell/render/blur_cache.h"
 #include "shell/render/lockscreen_transition_types.h"
@@ -59,6 +60,8 @@ public:
   void setLockedState(bool locked);
   void setPromptState(std::string user, std::string password, std::string status, bool error, bool authenticating);
   void setFingerprintState(FingerprintState state);
+  void setKeyPrompt(const lockscreen::KeyPromptView& prompt);
+  void setOnToggleSecurityKey(std::function<void()> onToggle);
   // Hides a revealed password (when the seat moves elsewhere, or the check starts).
   void concealPassword();
   void setKeyboardIndicators(bool capsLock, bool hasMultipleLayouts, bool layoutSwitchable, std::string layoutLabel);
@@ -150,7 +153,8 @@ private:
   void syncRegularExtras(Renderer& renderer);
   void rebuildSessionButtons();
   void ensureLayoutChipInPasswordRow();
-  void syncFingerprintCue();
+  // The glyph, the switch button and the placeholder: what unlocks besides the password.
+  void syncReaderCues();
   void playFingerprintNoMatch();
   std::vector<SessionPanelActionConfig> resolveSessionActions() const;
   lockscreen_login_box::LoginBoxStyle resolveLoginStyle() const;
@@ -200,6 +204,7 @@ private:
   Button* m_loginButton = nullptr;
   Button* m_layoutChip = nullptr;
   Glyph* m_fingerprintGlyph = nullptr;
+  Button* m_keyToggleButton = nullptr;
   Flex* m_sessionRow = nullptr;
   std::vector<Button*> m_sessionButtons;
   SharedTextureCache* m_textureCache = nullptr;
@@ -243,6 +248,8 @@ private:
   bool m_error = false;
   bool m_authenticating = false;
   FingerprintState m_fingerprintState = FingerprintState::Unavailable;
+  lockscreen::KeyPromptView m_keyPrompt;
+  std::function<void()> m_onToggleSecurityKey;
   // A rejected scan stays red for a moment, though the reader re-arms almost at once.
   bool m_fingerprintNoMatchHold = false;
   AnimationManager::Id m_fingerprintAnimation = 0;

@@ -1,5 +1,6 @@
 option('tests', type: 'feature', value: 'auto', description: 'Build unit tests (auto: on for unsanitized debug builds)')
 option('pam_service', type: 'string', value: 'login', description: 'PAM service the lock screen authenticates against')
+option('pam_service_security_key', type: 'string', value: '', description: 'Optional PAM service (pam_u2f, pam_systemd_home) the lock screen unlocks with a FIDO2 security key through; empty disables it')
 option('jemalloc', type: 'feature', value: 'auto', description: 'Use jemalloc on glibc builds')
 option(
   'native_optimizations',

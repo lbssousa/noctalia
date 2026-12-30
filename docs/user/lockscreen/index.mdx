@@ -15,6 +15,7 @@ lock_before_suspend   = true
 dnd                   = false
 grace_period_seconds  = 0
 fingerprint           = true
+security_key          = true
 allow_empty_password  = false
 blurred_desktop       = false
 transition            = ["fade", "wipe", "disc", "stripes", "zoom", "honeycomb", "vortex", "pixel", "diamond", "golden", "melt", "crt"]
@@ -27,23 +28,24 @@ wallpaper             = ""
 monitors              = []
 ```
 
-| Field                  | Type   | Default     | Description                                                                                                                                                                                    |
-| ---------------------- | ------ | ----------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `enabled`              | bool   | `true`      | Master switch. `false` disables session lock and logind integration and hides lock actions (idle lock, session menu, launcher, `noctalia msg session lock`); `lock-and-suspend` only suspends. |
-| `lock_before_suspend`  | bool   | `true`      | Lock on logind `PrepareForSleep` before suspend, hibernate or lid-close sleep. `false` allows external suspend without locking; **Lock and Suspend** still locks.                              |
-| `dnd`                  | bool   | `false`     | Enable Do Not Disturb while locked and restore it on unlock. DND already on before locking stays on.                                                                                           |
-| `grace_period_seconds` | int    | `0`         | Passwordless unlock window after locking (`0` off, `1` to `60`). See [Passwordless grace period](#passwordless-grace-period).                                                                  |
-| `fingerprint`          | bool   | `true`      | Offer fingerprint (PAM) authentication next to the password field.                                                                                                                             |
-| `allow_empty_password` | bool   | `false`     | Let Enter submit an empty password (some security-key PAM stacks). Off avoids `pam_faillock` lockouts from wake keys.                                                                          |
-| `blurred_desktop`      | bool   | `false`     | Capture each output before locking and use it as the background.                                                                                                                               |
-| `transition`           | array  | all effects | Pool of lock/unlock effects: `fade`, `wipe`, `disc`, `stripes`, `zoom`, `honeycomb`, `vortex`, `pixel`, `diamond`, `golden`, `melt`, `crt`. `[]` disables transitions.                         |
-| `transition_duration`  | float  | `1500`      | Animation duration in milliseconds (`100` to `30000`).                                                                                                                                         |
-| `edge_smoothness`      | float  | `0.3`       | Feathering at transition edges (`0.0` to `1.0`).                                                                                                                                               |
-| `blur_intensity`       | float  | `0.5`       | Background blur (`0.0` to `1.0`).                                                                                                                                                              |
-| `tint_intensity`       | float  | `0.3`       | Tint strength over the background (`0.0` to `1.0`).                                                                                                                                            |
-| `tint_color`           | string | `"surface"` | Theme color role (`primary`) or hex (`#RRGGBB` / `#RRGGBBAA`). A hex alpha is multiplied by `tint_intensity`.                                                                                  |
-| `wallpaper`            | string | `""`        | Custom lock screen image. Empty uses each output's desktop wallpaper. Ignored when desktop capture is active.                                                                                  |
-| `monitors`             | array  | `[]`        | Connectors that show the lock screen. Empty shows all; others stay black.                                                                                                                      |
+| Field                  | Type   | Default     | Description                                                                                                                                                                                           |
+| ---------------------- | ------ | ----------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `enabled`              | bool   | `true`      | Master switch. `false` disables session lock and logind integration and hides lock actions (idle lock, session menu, launcher, `noctalia msg session lock`); `lock-and-suspend` only suspends.        |
+| `lock_before_suspend`  | bool   | `true`      | Lock on logind `PrepareForSleep` before suspend, hibernate or lid-close sleep. `false` allows external suspend without locking; **Lock and Suspend** still locks.                                     |
+| `dnd`                  | bool   | `false`     | Enable Do Not Disturb while locked and restore it on unlock. DND already on before locking stays on.                                                                                                  |
+| `grace_period_seconds` | int    | `0`         | Passwordless unlock window after locking (`0` off, `1` to `60`). See [Passwordless grace period](#passwordless-grace-period).                                                                         |
+| `fingerprint`          | bool   | `true`      | Offer fingerprint (PAM) authentication next to the password field.                                                                                                                                    |
+| `security_key`         | bool   | `true`      | With an enrolled FIDO2 key plugged in, ask for its PIN (or a touch), with a button for the password. Only in builds with a security key PAM service. See [Security key unlock](#security-key-unlock). |
+| `allow_empty_password` | bool   | `false`     | Let Enter submit an empty password (some security-key PAM stacks). Off avoids `pam_faillock` lockouts from wake keys.                                                                                 |
+| `blurred_desktop`      | bool   | `false`     | Capture each output before locking and use it as the background.                                                                                                                                      |
+| `transition`           | array  | all effects | Pool of lock/unlock effects: `fade`, `wipe`, `disc`, `stripes`, `zoom`, `honeycomb`, `vortex`, `pixel`, `diamond`, `golden`, `melt`, `crt`. `[]` disables transitions.                                |
+| `transition_duration`  | float  | `1500`      | Animation duration in milliseconds (`100` to `30000`).                                                                                                                                                |
+| `edge_smoothness`      | float  | `0.3`       | Feathering at transition edges (`0.0` to `1.0`).                                                                                                                                                      |
+| `blur_intensity`       | float  | `0.5`       | Background blur (`0.0` to `1.0`).                                                                                                                                                                     |
+| `tint_intensity`       | float  | `0.3`       | Tint strength over the background (`0.0` to `1.0`).                                                                                                                                                   |
+| `tint_color`           | string | `"surface"` | Theme color role (`primary`) or hex (`#RRGGBB` / `#RRGGBBAA`). A hex alpha is multiplied by `tint_intensity`.                                                                                         |
+| `wallpaper`            | string | `""`        | Custom lock screen image. Empty uses each output's desktop wallpaper. Ignored when desktop capture is active.                                                                                         |
+| `monitors`             | array  | `[]`        | Connectors that show the lock screen. Empty shows all; others stay black.                                                                                                                             |
 
 Blur and tint can be adjusted live from Settings while locked. For widgets on the lock screen, see [Lockscreen widgets](/noctalia/lockscreen/widgets/).
 
@@ -75,6 +77,17 @@ The reader keeps listening while a password is checked, so a finger still unlock
 Without logind at all (no `org.freedesktop.login1` on the system bus), nothing tells which session has the seat, so the reader is used whenever the lock screen is up. Switching to another VT cannot be noticed in that setup.
 
 If the lock screen says "Fingerprint reader disconnected" after a long idle period, the reader may have stopped scanning to prevent overheating. Once it cools down, wake the display, press a key, or click to retry. Noctalia limits these retries to one every 30 seconds.
+
+## Security key unlock
+
+With `security_key = true`, in a build that names a PAM service for it (`-Dpam_service_security_key`), a FIDO2 key enrolled with that service unlocks as well:
+
+- **A key that wants its PIN**: when it is plugged in, the field asks for the PIN instead of the password. Type it, press Enter and touch the key. **Use password** switches back to the password and **Use security key** to the PIN; Escape on an empty PIN field also goes to the password. Unplugging the key brings the password back.
+- **A key that only wants a touch** (`pam_u2f` without a PIN): the password field stays, and a touch unlocks. Once the key stops waiting, **Use security key** makes it wait again.
+
+Switching between the two always clears the field, and a password already being typed keeps the field when a key is plugged in: a password is never tried as a PIN, nor a PIN as the password. An empty PIN is never sent to the key, since it would use up one of its retries.
+
+With `pam_systemd_home`, the lock screen cannot tell beforehand whether the key wants a PIN, so it always asks for one; press Enter with the field empty for a key enrolled without it. The key belongs to whoever has the seat, like the fingerprint reader: it is ignored while another session is in front.
 
 ## Background and transitions
 

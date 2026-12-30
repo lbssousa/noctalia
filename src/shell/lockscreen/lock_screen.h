@@ -2,9 +2,11 @@
 
 #include "auth/fingerprint_state.h"
 #include "auth/pam_authenticator.h"
+#include "auth/security_key_authenticator.h"
 #include "capture/screencopy_capture.h"
 #include "core/timer_manager.h"
 #include "shell/lockscreen/lockscreen_auth_policy.h"
+#include "shell/lockscreen/lockscreen_key_prompt.h"
 #include "shell/render/lockscreen_transition_types.h"
 
 #include <cstdint>
@@ -160,13 +162,29 @@ private:
   void tryAuthenticate();
   void handleAuthResult(std::uint64_t generation, const PamAuthenticator::Result& result);
   void invalidatePendingAuthentication();
+  // The fingerprint reader and the security key: both unlock next to the password, and both belong to
+  // whoever has the seat.
+  void startReaders();
+  void stopReaders();
+  [[nodiscard]] bool readersMayStart() const;
   void startFingerprint();
   void stopFingerprint();
+  void startSecurityKey();
+  void stopSecurityKey();
+  void handleSecurityKeyEvent(SecurityKeyAuthenticator::Event event);
+  void submitKeyPin();
+  // Ends an answer being checked by the key (without stopping what still runs).
+  void endKeyAnswer();
+  // The field changed between the password and the key's PIN: what was typed for one goes nowhere.
+  void handleKeyFieldChanged();
+  void toggleSecurityKey();
   // Drops a reader error being held on screen and the reader message waiting behind it.
   void clearFingerprintErrorHold();
   void handleFingerprintStatus(const std::string& message, bool isError);
   void handleFingerprintState(FingerprintState state);
   void handleFingerprintMatched();
+  // The finger or the security key was accepted.
+  void handleUnlockAccepted();
   void forgetFingerprintState();
   void concealPasswordOnSurfaces();
   static void clearSensitiveString(std::string& value);
@@ -199,6 +217,10 @@ private:
   bool m_statusIsLockError = false;
   FingerprintState m_fingerprintState = FingerprintState::Unavailable;
   bool m_authenticating = false;
+  // What is being authenticated is an answer to the security key.
+  bool m_keyAnswering = false;
+  lockscreen::KeyPrompt m_keyPrompt;
+  SecurityKeyAuthenticator m_securityKey;
   // Which password checks and matches may unlock, and the session Active state.
   lockscreen::AuthPolicy m_authPolicy;
   bool m_lockPending = false;

@@ -137,6 +137,7 @@ bool LockScreen::initialize(
     });
     m_fingerprint->setStateCallback([this](FingerprintState state) { handleFingerprintState(state); });
   }
+  m_securityKey.setEventCallback([this](SecurityKeyAuthenticator::Event event) { handleSecurityKeyEvent(event); });
   return true;
 }
 
@@ -279,7 +280,7 @@ void LockScreen::unlock() {
 
   resetGracePeriod();
   invalidatePendingAuthentication();
-  stopFingerprint();
+  stopReaders();
   forgetFingerprintState();
 
   if (m_locked) {
@@ -459,14 +460,16 @@ void LockScreen::onConfigChanged() {
   }
   applyOutputRestriction();
   applyWallpaperStyleToSurfaces();
-  // lockscreen.fingerprint applies to the lock already on screen.
+  // lockscreen.fingerprint and lockscreen.security_key apply to the lock already on screen.
   if (m_locked && !m_unlocking) {
-    if (m_configService->config().lockscreen.fingerprint) {
-      startFingerprint();
-    } else {
+    if (!m_configService->config().lockscreen.fingerprint) {
       stopFingerprint();
       forgetFingerprintState();
     }
+    if (!m_configService->config().lockscreen.securityKey) {
+      stopSecurityKey();
+    }
+    startReaders();
     updatePromptOnSurfaces();
   }
   requestUpdate();
@@ -589,9 +592,14 @@ void LockScreen::onKeyboardEvent(const KeyboardEvent& event) {
     return;
   }
 
+  // Escape with no PIN typed, or while the key waits for its touch: the password instead.
+  if (cancel && m_keyPrompt.pinField() && m_password.empty()) {
+    toggleSecurityKey();
+    return;
+  }
   if (cancel) {
     clearSensitiveString(m_password);
-    m_status = i18n::tr("lockscreen.password-cleared");
+    m_status = m_keyPrompt.pinField() ? std::string{} : i18n::tr("lockscreen.password-cleared");
     m_statusIsError = false;
     m_statusIsLockError = false;
     updatePromptOnSurfaces();
@@ -939,13 +947,14 @@ void LockScreen::handleLocked(void* data, ext_session_lock_v1* /*lock*/) {
   self->updatePromptOnSurfaces();
   self->updateIndicatorsOnSurfaces();
   self->m_authPolicy.beginLock();
+  self->m_keyPrompt.beginLock();
   if (self->m_fingerprint != nullptr) {
     self->m_fingerprint->beginLock();
   }
   if (self->m_refreshActivity) {
     self->m_refreshActivity();
   }
-  self->startFingerprint();
+  self->startReaders();
   kLog.info("session is locked");
   if (self->m_onSessionLocked) {
     self->m_onSessionLocked();
@@ -964,7 +973,7 @@ void LockScreen::handleFinished(void* data, ext_session_lock_v1* /*lock*/) {
   self->m_unlocking = false;
   self->m_unlockFinishQueued = false;
   self->invalidatePendingAuthentication();
-  self->stopFingerprint();
+  self->stopReaders();
   self->forgetFingerprintState();
 
   if (self->m_lock != nullptr) {
@@ -1400,6 +1409,8 @@ void LockScreen::createInstance(const WaylandOutput& output) {
   surface->setLoginBoxServices(m_sessionActions, m_mpris, m_weather, m_httpClient);
   surface->setPromptState(m_user, m_password, m_status, m_statusIsError, m_authenticating);
   surface->setFingerprintState(m_fingerprintState);
+  surface->setKeyPrompt(m_keyPrompt.view());
+  surface->setOnToggleSecurityKey([this] { toggleSecurityKey(); });
   applyIndicatorsToSurface(*surface);
 
   surface->setBlackout(!isInteractiveOutput(output));
@@ -1460,6 +1471,7 @@ void LockScreen::updatePromptOnSurfaces() {
   for (auto& instance : m_instances) {
     instance.surface->setPromptState(m_user, m_password, m_status, m_statusIsError, m_authenticating);
     instance.surface->setFingerprintState(m_fingerprintState);
+    instance.surface->setKeyPrompt(m_keyPrompt.view());
   }
 }
 
@@ -1535,6 +1547,10 @@ void LockScreen::tryAuthenticate() {
   if (m_authenticating || !m_locked || m_unlocking || !m_authPolicy.sessionActive()) {
     return;
   }
+  if (m_keyPrompt.pinField()) {
+    submitKeyPin();
+    return;
+  }
   if (m_password.empty()) {
     const bool allowEmptyPassword =
         m_configService != nullptr && m_configService->config().lockscreen.allowEmptyPassword;
@@ -1598,7 +1614,7 @@ void LockScreen::handleAuthResult(std::uint64_t generation, const PamAuthenticat
     if (!m_authPolicy.acceptPasswordSuccess(generation)) {
       return;
     }
-    stopFingerprint();
+    stopReaders();
     m_status = i18n::tr("lockscreen.unlocked");
     m_statusIsError = false;
     updatePromptOnSurfaces();
@@ -1611,8 +1627,20 @@ void LockScreen::handleAuthResult(std::uint64_t generation, const PamAuthenticat
   m_statusIsLockError = true;
   updatePromptOnSurfaces();
   // Re-arms the reader (if it was paused or ran out of scans) while this lock has rounds left.
-  startFingerprint();
+  startReaders();
 }
+
+void LockScreen::startReaders() {
+  startFingerprint();
+  startSecurityKey();
+}
+
+void LockScreen::stopReaders() {
+  stopFingerprint();
+  stopSecurityKey();
+}
+
+bool LockScreen::readersMayStart() const { return m_authPolicy.readerAllowed(); }
 
 void LockScreen::startFingerprint() {
   if (m_fingerprint == nullptr || !m_authPolicy.readerAllowed()) {
@@ -1624,7 +1652,7 @@ void LockScreen::startFingerprint() {
   }
   // Still listening (kept through a password check) or out of fingerprints: nothing to re-arm. A
   // restart within the same lock never refills the budget (FingerprintAuthenticator::beginLock).
-  if (m_fingerprint->active()) {
+  if (m_fingerprint->active() || !readersMayStart()) {
     return;
   }
   m_fingerprint->start();
@@ -1642,6 +1670,157 @@ void LockScreen::stopFingerprint() {
     if (isActive()) {
       updatePromptOnSurfaces();
     }
+  }
+}
+
+void LockScreen::startSecurityKey() {
+  if (!PamAuthenticator::securityKeyServiceAvailable()
+      || (m_configService != nullptr && !m_configService->config().lockscreen.securityKey)
+      || m_securityKey.active()
+      || !readersMayStart()) {
+    return;
+  }
+  m_securityKey.start();
+}
+
+void LockScreen::stopSecurityKey() {
+  m_securityKey.stop();
+  endKeyAnswer();
+  const auto shown = m_keyPrompt.view();
+  if (m_keyPrompt.onKeyGone()) {
+    handleKeyFieldChanged();
+  } else if (shown != m_keyPrompt.view() && isActive()) {
+    updatePromptOnSurfaces();
+  }
+}
+
+void LockScreen::endKeyAnswer() {
+  if (std::exchange(m_keyAnswering, false)) {
+    m_authenticating = false;
+    m_status.clear();
+    m_statusIsError = false;
+    m_statusIsLockError = false;
+  }
+}
+
+void LockScreen::handleKeyFieldChanged() {
+  clearSensitiveString(m_password);
+  concealPasswordOnSurfaces();
+  // While a password is checked, or once unlocked, the status line is not about the field.
+  if (!m_authenticating && !m_authPolicy.unlockAccepted()) {
+    m_status.clear();
+    m_statusIsError = false;
+    m_statusIsLockError = false;
+  }
+  if (isActive()) {
+    updatePromptOnSurfaces();
+  }
+}
+
+void LockScreen::handleSecurityKeyEvent(SecurityKeyAuthenticator::Event event) {
+  using Event = SecurityKeyAuthenticator::Event;
+  if (!m_locked || m_unlocking) {
+    return;
+  }
+
+  if (event == Event::Unlocked) {
+    if (!m_authPolicy.acceptSecurityKey()) {
+      return;
+    }
+    m_keyAnswering = false;
+    handleUnlockAccepted();
+    return;
+  }
+
+  // An answer under way: the key asks for the touch, or it ended.
+  if (m_keyAnswering) {
+    if (event == Event::Touch) {
+      m_status = i18n::tr("lockscreen.security-key-touch");
+      updatePromptOnSurfaces();
+      return;
+    }
+    endKeyAnswer();
+    if (event == Event::PinRejected || event == Event::AnswerFailed) {
+      m_status = i18n::tr(
+          event == Event::PinRejected ? "lockscreen.security-key-pin-wrong" : "lockscreen.security-key-failed"
+      );
+      m_statusIsError = true;
+      m_statusIsLockError = true;
+      updatePromptOnSurfaces();
+      return;
+    }
+  }
+
+  bool fieldChanged = false;
+  switch (event) {
+  case Event::PinRequired:
+  case Event::KeyOffered:
+    fieldChanged = m_keyPrompt.onKeyOffered(event == Event::PinRequired, !m_password.empty() || m_authenticating);
+    break;
+  case Event::Touch:
+    fieldChanged = m_keyPrompt.onTouch(true);
+    break;
+  case Event::TouchEnded:
+    fieldChanged = m_keyPrompt.onTouch(false);
+    break;
+  case Event::KeyGone:
+    fieldChanged = m_keyPrompt.onKeyGone();
+    break;
+  case Event::Unlocked:
+  case Event::PinRejected:
+  case Event::AnswerFailed:
+    break;
+  }
+  if (fieldChanged) {
+    handleKeyFieldChanged();
+  } else {
+    updatePromptOnSurfaces();
+  }
+}
+
+void LockScreen::submitKeyPin() {
+  // An empty answer is only for a key that may do with a touch: the PIN is never sent empty.
+  if (m_password.empty() && m_keyPrompt.pinRequired()) {
+    return;
+  }
+  if (!readersMayStart()) {
+    return;
+  }
+  if (m_wayland != nullptr) {
+    m_wayland->stopKeyRepeat();
+  }
+  std::string pin = m_password;
+  clearSensitiveString(m_password);
+  m_authenticating = true;
+  m_keyAnswering = true;
+  m_status = i18n::tr("lockscreen.authenticating");
+  m_statusIsError = false;
+  m_statusIsLockError = false;
+  updatePromptOnSurfaces();
+  m_securityKey.answer(std::move(pin));
+}
+
+void LockScreen::toggleSecurityKey() {
+  if (!m_locked || m_unlocking || (m_authenticating && !m_keyAnswering)) {
+    return;
+  }
+  if (m_keyAnswering) {
+    // Gave up on the touch. Not probed again: the key is known, and systemd-homed may still be busy.
+    m_securityKey.watch();
+    endKeyAnswer();
+  }
+  switch (m_keyPrompt.toggle()) {
+  case lockscreen::KeyPrompt::Toggle::Nothing:
+    updatePromptOnSurfaces();
+    return;
+  case lockscreen::KeyPrompt::Toggle::FieldChanged:
+    handleKeyFieldChanged();
+    return;
+  case lockscreen::KeyPrompt::Toggle::WaitForTouch:
+    if (readersMayStart()) {
+      m_securityKey.start();
+    }
+    return;
   }
 }
 
@@ -1708,6 +1887,10 @@ void LockScreen::handleFingerprintMatched() {
   if (!m_locked || m_unlocking || !m_authPolicy.acceptFingerprintMatch()) {
     return;
   }
+  handleUnlockAccepted();
+}
+
+void LockScreen::handleUnlockAccepted() {
   invalidatePendingAuthentication();
   clearSensitiveString(m_password);
   m_status = i18n::tr("lockscreen.unlocked");
@@ -1755,7 +1938,7 @@ void LockScreen::onSessionActiveChanged(std::optional<bool> active) {
     // belongs to whoever is in front of it. While logind is silent a new password is still accepted.
     resetGracePeriod();
     invalidatePendingAuthentication();
-    stopFingerprint();
+    stopReaders();
     clearSensitiveString(m_password);
     concealPasswordOnSurfaces();
     m_status.clear();
@@ -1771,7 +1954,7 @@ void LockScreen::onSessionActiveChanged(std::optional<bool> active) {
       m_statusIsError = false;
       updatePromptOnSurfaces();
     }
-    startFingerprint();
+    startReaders();
   }
 }
 
