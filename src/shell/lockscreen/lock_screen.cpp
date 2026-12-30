@@ -965,14 +965,9 @@ void LockScreen::handleLocked(void* data, ext_session_lock_v1* /*lock*/) {
   }
   self->m_lockPending = false;
   self->m_locked = true;
-  if (self->m_configService && self->m_configService->config().lockscreen.lockHome) {
+  const bool lockHome = self->m_configService && self->m_configService->config().lockscreen.lockHome;
+  if (lockHome) {
     self->resetGracePeriod();
-    const auto command = "/run/current-system/sw/bin/systemctl --no-ask-password start noctalia-lock-home@"
-        + std::to_string(getuid()) + ".service";
-    int status = -1;
-    if (!g_spawn_command_line_sync(command.c_str(), nullptr, nullptr, &status, nullptr) || status != 0) {
-      kLog.error("Failed to lock home");
-    }
   }
   const auto refreshHome = [self] {
     if (!self->m_locked || self->m_unlocking) {
@@ -1022,6 +1017,17 @@ void LockScreen::handleLocked(void* data, ext_session_lock_v1* /*lock*/) {
   kLog.info("session is locked");
   if (self->m_onSessionLocked) {
     self->m_onSessionLocked();
+  }
+  if (lockHome) {
+    // Publish LockedHint first. Wait only for the Type=exec helper to start so
+    // a queued user switch sees its runtime directory. Never call the legacy
+    // unit, which could suspend the compositor before a greeter was ready.
+    const auto command = "/run/current-system/sw/bin/systemctl --no-ask-password start noctalia-lock-home-via-greeter@"
+        + std::to_string(getuid()) + ".service";
+    int status = -1;
+    if (!g_spawn_command_line_sync(command.c_str(), nullptr, nullptr, &status, nullptr) || status != 0) {
+      kLog.error("Failed to start home lock via greeter");
+    }
   }
   self->handleSleepReady();
   self->flushPendingUserSwitch();
