@@ -2817,6 +2817,10 @@
           "description": "Enable session lock, logind integration, and lock actions",
           "label": "Lock Screen"
         },
+        "lock-home": {
+          "label": "Lock home when locking the screen",
+          "description": "For systemd-homed accounts, require a password or enrolled security key to reopen the encrypted home."
+        },
         "fingerprint": {
           "description": "Unlock with a fingerprint reader via fprintd, alongside password entry",
           "label": "Fingerprint Unlock"

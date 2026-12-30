@@ -2800,6 +2800,10 @@
           "description": "Habilitar bloqueio de sessão, integração com logind e ações de bloqueio",
           "label": "Tela de Bloqueio"
         },
+        "lock-home": {
+          "label": "Bloquear o home ao bloquear a tela",
+          "description": "Em contas do systemd-homed, exige a senha ou uma chave de segurança cadastrada para reabrir o home criptografado."
+        },
         "fingerprint": {
           "description": "Desbloquear com um leitor de impressão digital por meio do fprintd, junto com uma da senha digitada",
           "label": "Desbloquear com Impressão Digital"

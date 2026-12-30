@@ -1,6 +1,8 @@
 #include "shell/lockscreen/lock_screen.h"
 
 #include "auth/fingerprint_authenticator.h"
+#include "noctalia_home.h"
+#include <unistd.h>
 #include "capture/screencopy_util.h"
 #include "compositors/compositor_platform.h"
 #include "config/config_service.h"
@@ -963,6 +965,32 @@ void LockScreen::handleLocked(void* data, ext_session_lock_v1* /*lock*/) {
   }
   self->m_lockPending = false;
   self->m_locked = true;
+  if (self->m_configService && self->m_configService->config().lockscreen.lockHome) {
+    self->resetGracePeriod();
+    const auto command = "/run/current-system/sw/bin/systemctl --no-ask-password start noctalia-lock-home@"
+        + std::to_string(getuid()) + ".service";
+    int status = -1;
+    if (!g_spawn_command_line_sync(command.c_str(), nullptr, nullptr, &status, nullptr) || status != 0) {
+      kLog.error("Failed to lock home");
+    }
+  }
+  const auto refreshHome = [self] {
+    if (!self->m_locked || self->m_unlocking) {
+      self->m_homeTimer.stop();
+      return;
+    }
+    const bool allowed = noctalia_home::fingerprintAllowed(noctalia_home::state(g_get_user_name()));
+    if (allowed != self->m_homeAllowsFingerprint) {
+      self->m_homeAllowsFingerprint = allowed;
+      if (allowed) {
+        self->startFingerprint();
+      } else {
+        self->stopFingerprint();
+      }
+    }
+  };
+  self->m_homeAllowsFingerprint = noctalia_home::fingerprintAllowed(noctalia_home::state(g_get_user_name()));
+  self->m_homeTimer.startRepeating(std::chrono::seconds(1), refreshHome);
   // A switch queued before the lock was up looks availability up itself once it goes ahead.
   if (self->m_userSwitcher != nullptr && !self->m_switchUserWhenLocked) {
     self->m_userSwitcher->refresh();
@@ -1696,7 +1724,7 @@ bool LockScreen::readersMayStart() const {
 }
 
 void LockScreen::startFingerprint() {
-  if (m_fingerprint == nullptr || !m_authPolicy.readerAllowed()) {
+  if (!m_homeAllowsFingerprint || m_fingerprint == nullptr || !m_authPolicy.readerAllowed()) {
     return;
   }
   if (m_configService != nullptr && !m_configService->config().lockscreen.fingerprint) {
@@ -1938,7 +1966,9 @@ void LockScreen::handleFingerprintMatched() {
   // The reader runs next to the password field: a match wins over a half-typed password
   // or a password check still in flight, but not over an unlock already under way, nor
   // while another session has the seat.
-  if (!m_locked || m_unlocking || !m_authPolicy.acceptFingerprintMatch()) {
+  if (!m_locked || m_unlocking || !m_homeAllowsFingerprint
+      || !noctalia_home::fingerprintAllowed(noctalia_home::state(g_get_user_name()))
+      || !m_authPolicy.acceptFingerprintMatch()) {
     return;
   }
   handleUnlockAccepted();

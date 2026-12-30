@@ -342,5 +342,7 @@ private:
   // Keeps a reader error on the status line for a moment (see kFingerprintErrorHold); the reader's
   // "ready" that arrived meanwhile is shown afterwards.
   Timer m_fingerprintErrorHold;
+  Timer m_homeTimer;
+  bool m_homeAllowsFingerprint = false;
   std::string m_heldFingerprintMessage;
 };

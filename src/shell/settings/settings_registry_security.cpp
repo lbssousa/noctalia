@@ -46,6 +46,11 @@ namespace settings::registry {
         ToggleSetting{cfg.shell.polkitColorizeIcons}, "authentication application icons colorize tint"
     ));
     entries.push_back(makeEntry(
+        SettingsSection::Security, "authentication", tr("settings.schema.lockscreen.lock-home.label"),
+        tr("settings.schema.lockscreen.lock-home.description"), {"lockscreen", "lock_home"},
+        ToggleSetting{cfg.lockscreen.lockHome}, "systemd homed luks fingerprint digital"
+    ));
+    entries.push_back(makeEntry(
         SettingsSection::Security, "authentication", tr("settings.schema.shell.password-style.label"),
         tr("settings.schema.shell.password-style.description"), {"shell", "password_style"},
         asSegmented(enumSelect(kPasswordMaskStyles, cfg.shell.passwordMaskStyle)), "polkit lock mask"
